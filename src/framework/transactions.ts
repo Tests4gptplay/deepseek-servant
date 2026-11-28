@@ -10,9 +10,9 @@ import type { GitSnapshot, GitChange, GitReceipt, RepoConnection, GitReadPlan, G
 import { GitConflictError } from '../experimental/private-git/github.js'
 import { GitCommitOutcomeUnknownError, type GitCommitOperation, type GitCommitResolution } from '../experimental/private-git/contracts.js'
 
-const emptyGitBlobSha1 = createHash('sha1').update('blob 0\0').digest('hex')
-const emptyGitBlobSha256 = createHash('sha256').update('blob 0\0').digest('hex')
-export const isEmptyGitBlob = (sha: string): boolean => sha === (sha.length === 64 ? emptyGitBlobSha256 : emptyGitBlobSha1)
+const emptyGitBlobSha1 = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
+const emptyGitBlobSha256 = '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813'
+const isEmptyGitBlob = (sha: string): boolean => sha === (sha.length === 64 ? emptyGitBlobSha256 : emptyGitBlobSha1)
 
 export type FileChange = ({ path: string; content: string | null; bytes?: never } | { path: string; bytes: Uint8Array; content?: never }) & { /** Explicit Git directory deletion; ordinary null still means file deletion. */ deleteTree?: true }
 export interface FileEntry { path: string; version: string; bytes?: number; empty?: boolean }
@@ -240,25 +240,24 @@ export class GitFiles implements FilesStore {
   readRound(channel?: GitOperationChannel): FilesReadRound {
     let view: Promise<GitSnapshot> | undefined
     const reads = new WeakMap<object, Map<string, Promise<unknown>>>()
-    const acquireOwned = async (): Promise<FilesSnapshot> => {
+    const acquireSnapshot = async (): Promise<FilesSnapshot> => {
       // Select only the immutable discovery snapshot's transport. Every lease
       // has its own dependency set and release, while preserving the actual
       // remote observation (unlike reopening an arbitrary historical commit).
-      const native = await (view ??= this.repository.snapshot())
-      await this.repository.prefetch(native, {})
+      const acquire = () => this.withReadOperation(async () => {
+        const current = await (view ??= this.repository.snapshot())
+        await this.repository.prefetch(current, {})
+        return current
+      })
+      const native = await (channel ? this.withChannel(channel, acquire) : acquire())
       return this.wrap(native, true)
     }
-    const withinRound = <T>(operation: () => Promise<T>): Promise<T> => {
-      const read = () => this.withReadOperation(operation)
-      return channel ? this.withChannel(channel, read) : read()
-    }
-    const acquireSnapshot = (): Promise<FilesSnapshot> => withinRound(acquireOwned)
     return {
       acquireSnapshot,
-      withSnapshot: operation => withinRound(async () => {
-        const snapshot = await acquireOwned()
+      withSnapshot: async operation => {
+        const snapshot = await acquireSnapshot()
         try { return await operation(snapshot) } finally { await snapshot.release() }
-      }),
+      },
       once: <T>(owner: object, key: string, read: () => Promise<T>): Promise<T> => {
         let entries = reads.get(owner)
         if (!entries) reads.set(owner, entries = new Map())

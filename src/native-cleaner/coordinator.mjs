@@ -5,7 +5,6 @@ import { errorChain } from '@deepseek-ai/dsh-llm';
 // Keep actual cause/aggregate details in the existing report and logger path.
 // This text is diagnostic only; retry and Host decisions still use the error.
 const describeError=error=>error instanceof Error?`${error.name}: ${errorChain(error)}`:errorChain(error);
-const retryMinimumMs=1_000,retryMaximumMs=60_000;
 
 export const isRetryable=(error,seen=new Set())=>{
   if(!error||seen.has(error))return false;seen.add(error);
@@ -117,9 +116,9 @@ export function decoratePersistence(backend, fence) {
 export class NativeCleanerCoordinator {
   workspaceOnlyRetained=new Map(); workspaceOnlyWorkers=new Map(); workspaceOnlyRetryable=new Set();
   owned=new WeakMap(); preparing=new Set(); maintenance=new Set(); pending=new Map(); retained=new Map(); retryable=new WeakSet(); workers=new Map(); stopped=false; recoveryNeeded=true;
-  projectionRetained=new Map(); projectionRetryable=new WeakSet(); projectionWorkers=new Map(); retryFlights=new Set(); logRetryPreparations=new Map(); retryKnown=new Set();
+  projectionRetained=new Map(); projectionRetryable=new WeakSet(); projectionWorkers=new Map(); retryFlights=new Set(); logRetryPreparations=new Map();
   constructor(ctx,fence,adapter,report=()=>{}) {
-    this.abort=new AbortController();this.ctx=ctx;this.fence=fence;this.adapter=adapter;this.report=report;this.retryDelayMs=retryMinimumMs;
+    this.abort=new AbortController();this.ctx=ctx;this.fence=fence;this.adapter=adapter;this.report=report;
   }
   register(agent) {
     const current=this.owned.get(agent);if(current)return current.registration;
@@ -227,11 +226,10 @@ export class NativeCleanerCoordinator {
         if(this.fence.lifecycles.get(life.id)===life)this.fence.lifecycles.delete(life.id);
       }else this.workspaceOnlyRetained.set(life.id,life);
       this.publish(life,{...outcome,stage:'workspace-account'});
-      this.settleRetry('workspace',life,outcome.retryable===true);
     }).catch(error=>{
       this.workspaceOnlyRetained.set(life.id,life);
       const outcome={status:'failed',stage:'workspace-account',error:describeError(error),retryable:isRetryable(error)};
-      this.publish(life,outcome);if(outcome.retryable)this.workspaceOnlyRetryable.add(life);this.settleRetry('workspace',life,outcome.retryable);
+      this.publish(life,outcome);if(outcome.retryable){this.workspaceOnlyRetryable.add(life);this.scheduleRetry();}
     }).finally(()=>{this.workspaceOnlyWorkers.delete(life.id);this.maintenance.delete(operation);});
     this.workspaceOnlyWorkers.set(life.id,operation);this.maintenance.add(operation);return operation;
   }
@@ -254,7 +252,7 @@ export class NativeCleanerCoordinator {
     entry.queued=true;
     const preparation=Promise.resolve().then(()=>this.prepare(entry));
     this.preparing.add(preparation);
-    void preparation.catch(error=>{const life=entry.life;life.phase='active';const outcome={status:'failed',error:describeError(error),retryable:isRetryable(error)};this.retain(life,outcome);this.publish(life,outcome);this.settleRetry('log',life,outcome.retryable);})
+    void preparation.catch(error=>{const life=entry.life;life.phase='active';const outcome={status:'failed',error:describeError(error),retryable:isRetryable(error)};this.retain(life,outcome);this.publish(life,outcome);if(outcome.retryable)this.scheduleRetry();})
       .finally(()=>this.preparing.delete(preparation));
   }
   async continueCatalog(life){
@@ -386,10 +384,9 @@ export class NativeCleanerCoordinator {
           life.projectionCompleted=true;this.projectionRetained.delete(life.id);this.projectionRetryable.delete(life);
         }else this.retainProjection(life,outcome);
         this.publish(life,{...outcome,stage:'projection-cache'});
-        this.settleRetry('projection',life,outcome.retryable===true);
       }).catch(error=>{
         const outcome={status:'failed',stage:'projection-cache',error:describeError(error),retryable:isRetryable(error)};
-        this.retainProjection(life,outcome);this.publish(life,outcome);this.settleRetry('projection',life,outcome.retryable);
+        this.retainProjection(life,outcome);this.publish(life,outcome);if(outcome.retryable)this.scheduleRetry();
       })
       .finally(()=>{
         life.projectionPending=false;this.maintenance.delete(operation);this.projectionWorkers.delete(life.id);
@@ -411,40 +408,19 @@ export class NativeCleanerCoordinator {
         const done=outcome.status==='removed'||outcome.status==='absent';
         life.phase=done?'removed':'active';if(done){life.logsCompleted=true;this.retained.delete(id);this.retryable.delete(life);}else this.retain(life,outcome);
         if(this.pending.get(id)===life)this.pending.delete(id);
-        this.publish(life,outcome);this.settleRetry('log',life,outcome.retryable===true);
+        this.publish(life,outcome);if(outcome.retryable)this.scheduleRetry();
         this.releaseCompleted(life);
       }).finally(()=>{this.workers.delete(id);if(this.pending.size)this.start();});
       this.workers.set(id,worker);
     }
   }
   retain(life,outcome){this.retained.set(life.id,life);if(outcome.retryable)this.retryable.add(life);else this.retryable.delete(life);}
-  hasRetryable(){return [...this.retained.values()].some(life=>this.retryable.has(life))
-    ||[...this.projectionRetained.values()].some(life=>this.projectionRetryable.has(life))
-    ||[...this.workspaceOnlyRetained.values()].some(life=>this.workspaceOnlyRetryable.has(life));}
-  retryKey(kind,life){return kind+':'+life.id;}
-  settleRetry(kind,life,retryable){
-    const key=this.retryKey(kind,life);
-    if(retryable){this.scheduleRetry(key);return;}
-    this.retryKnown.delete(key);
-    if(!this.hasRetryable()){
-      this.retryKnown.clear();this.retryDelayMs=retryMinimumMs;
-      clearTimeout(this.retryTimer);this.retryTimer=undefined;this.retryDueAt=undefined;
-    }
-  }
-  scheduleRetry(key,urgent=false){
-    if(this.stopped)return;
-    const fresh=!this.retryKnown.has(key);this.retryKnown.add(key);urgent||=fresh;
-    // Coalesce dispatch, not unrelated physical I/O. A newly failing duty gets
-    // its first one-second retry even when an older duty reached the 60s cap.
-    if(this.retrying){this.retrying.retryRequested=true;this.retrying.retryUrgent||=urgent;this.retrying.retryKey??=key;return;}
-    const now=Date.now(),due=now+retryMinimumMs;
-    if(this.retryTimer){
-      if(!urgent||this.retryDueAt<=due)return;
-      clearTimeout(this.retryTimer);this.retryTimer=undefined;
-    }
-    const delay=urgent?retryMinimumMs:this.retryDelayMs;
-    this.retryDelayMs=Math.min(retryMaximumMs,delay*2);this.retryDueAt=now+delay;
-    this.retryTimer=setTimeout(()=>{this.retryTimer=undefined;this.retryDueAt=undefined;void this.retry({automatic:true}).catch(()=>{});},delay);this.retryTimer.unref();
+  scheduleRetry(){
+    if(this.stopped||this.retryTimer)return;
+    // Coalesce dispatch, not unrelated physical I/O. A running maintenance
+    // operation must not postpone another identity's next retry attempt.
+    if(this.retrying){this.retrying.retryRequested=true;return;}
+    this.retryTimer=setTimeout(()=>{this.retryTimer=undefined;void this.retry({automatic:true}).catch(()=>{});},100);this.retryTimer.unref();
   }
   retry({automatic=false}={}){
     if(this.stopped)return Promise.resolve();
@@ -452,14 +428,15 @@ export class NativeCleanerCoordinator {
     // An explicit request after an automatic flight still rechecks all retained
     // failures, including states whose dependencies may have been repaired.
     if(this.retrying)return !automatic&&this.retrying.automatic?this.retrying.promise.then(()=>this.retry()):this.retrying.promise;
-    if(!automatic)this.retryDelayMs=retryMinimumMs;
-    clearTimeout(this.retryTimer);this.retryTimer=undefined;this.retryDueAt=undefined;
+    clearTimeout(this.retryTimer);this.retryTimer=undefined;
     const flight={automatic,promise:undefined};
     this.retrying=flight;
     const releaseDispatch=()=>{
       if(this.retrying!==flight)return;
       this.retrying=undefined;
-      if(flight.retryRequested&&this.hasRetryable())this.scheduleRetry(flight.retryKey,flight.retryUrgent);
+      if(flight.retryRequested&&([...this.retained.values()].some(life=>this.retryable.has(life))
+        ||[...this.projectionRetained.values()].some(life=>this.projectionRetryable.has(life))
+        ||[...this.workspaceOnlyRetained.values()].some(life=>this.workspaceOnlyRetryable.has(life))))this.scheduleRetry();
     };
     flight.promise=Promise.resolve().then(async()=>{
       if(this.recoveryNeeded)await this.recoverAccepted();
@@ -501,7 +478,7 @@ export class NativeCleanerCoordinator {
             if(this.stopped)return;
             this.fence.current(life);
             this.pending.set(life.id,life);this.start();
-          }catch(error){life.phase='active';if(!this.stopped){const outcome={status:'failed',error:describeError(error),retryable:isRetryable(error)};this.retain(life,outcome);this.publish(life,outcome);this.settleRetry('log',life,outcome.retryable);}}
+          }catch(error){life.phase='active';if(!this.stopped){const outcome={status:'failed',error:describeError(error),retryable:isRetryable(error)};this.retain(life,outcome);this.publish(life,outcome);if(outcome.retryable)this.scheduleRetry();}}
         }).finally(()=>{if(this.logRetryPreparations.get(life)===attempt)this.logRetryPreparations.delete(life);});
         this.logRetryPreparations.set(life,attempt);return attempt;
       });
@@ -518,5 +495,5 @@ export class NativeCleanerCoordinator {
   }
   publish(life,outcome){try{this.report(life,outcome);}catch{}}
   async drain(){while(this.preparing.size||this.workers.size||this.maintenance.size)await Promise.allSettled([...this.preparing,...this.workers.values(),...this.maintenance]);}
-  async dispose(){this.stopped=true;this.abort.abort(new Error('Cleaner shutdown'));clearTimeout(this.retryTimer);this.retryTimer=undefined;this.retryDueAt=undefined;await Promise.all([this.drain(),...this.retryFlights]);}
+  async dispose(){this.stopped=true;this.abort.abort(new Error('Cleaner shutdown'));clearTimeout(this.retryTimer);await Promise.all([this.drain(),...this.retryFlights]);}
 }
