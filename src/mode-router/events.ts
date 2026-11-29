@@ -15,7 +15,10 @@ export class ModeEvents<T = unknown> {
         cleanup = () => { this.listeners.delete(changed); this.streams.delete(close); request.signal.removeEventListener('abort', close) }
         this.listeners.add(changed); this.streams.add(close)
         request.signal.addEventListener('abort', close, { once: true })
-        if (request.signal.aborted) close(); else changed()
+        // Flush the registered stream without publishing a second UI
+        // invalidation: EventSource's open event already owns the reconnect
+        // reread, while every later business change still uses `changed`.
+        if (request.signal.aborted) close(); else controller.enqueue(new TextEncoder().encode(': connected\n\n'))
       },
       cancel() { cleanup() },
     })

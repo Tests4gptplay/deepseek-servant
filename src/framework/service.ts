@@ -886,18 +886,38 @@ export class FrameworkService implements Omit<FrameworkClientApi, 'subscribeChan
             if (input.includeArchives) {
                 const entries = await access.connection.files.list(snapshot, 'archives/');
                 const archiveRecordPaths = entries.filter(entry => /^archives\/(?:[^/]+\/)+records\.md$/.test(entry.path));
-                const archiveRoots = [...archiveRecordPaths.map(item => item.path.slice(0, -'/records.md'.length)), ...archiveTasks.keys()];
+                const archiveRecordRoots = new Set(archiveRecordPaths.map(item => item.path.slice(0, -'/records.md'.length)));
+                const archiveRoots = new Set([...archiveRecordRoots, ...archiveTasks.keys()]);
+                const archiveFiles = new Map<string, string[]>();
+                // A file belongs to its nearest known archive root. A nearer
+                // Task root without records.md still hides it from an ancestor,
+                // matching the previous nested-root exclusion exactly.
+                for (const file of entries) {
+                    let separator = file.path.lastIndexOf('/');
+                    while (separator >= 0) {
+                        const root = file.path.slice(0, separator);
+                        if (archiveRoots.has(root)) {
+                            if (archiveRecordRoots.has(root) && file.path !== `${root}/records.md`
+                                && file.path !== `${root}/retention.json` && file.path !== `${root}/state.json`) {
+                                const owned = archiveFiles.get(root) ?? [];
+                                owned.push(file.path); archiveFiles.set(root, owned);
+                            }
+                            break;
+                        }
+                        separator = file.path.lastIndexOf('/', separator - 1);
+                    }
+                }
+                for (const files of archiveFiles.values()) files.sort();
                 for (const entry of archiveRecordPaths) {
                     const directory = entry.path.slice(0, -'/records.md'.length), folder = directory.slice('archives/'.length), prefix = directory + '/';
                     const task = archiveTasks.get(directory);
-                    const nestedRoots = archiveRoots.filter(root => root.startsWith(prefix));
                     const taskId = task?.taskId; // An orphan's real path remains openable/exportable without inventing a Task identity.
                     const retention = await readJson<{ workspaceResults?: Array<PhysicalWorkspaceReference | string>; skillPublication?: unknown; missingReferences?: unknown }>(access.connection.files, snapshot, prefix + 'retention.json');
                     base.archives.push({ path: entry.path, title: task?.sourcePath.split('/').at(-1)?.replace(/_(?:P|O)\.md$/, '') ?? folder, ...(taskId ? { taskId } : {}),
                         ...(retention?.workspaceResults ? { workspaceResults: retention.workspaceResults } : {}),
                         skillPublication: frameworkArchiveSkillPublication(retention?.skillPublication),
                         ...(Array.isArray(retention?.missingReferences) ? { missingReferences: retention.missingReferences.filter((path): path is string => typeof path === 'string') } : {}),
-                        files: entries.filter(file => file.path.startsWith(prefix) && !nestedRoots.some(root => file.path.startsWith(root + '/')) && file.path !== entry.path && file.path !== `${prefix}retention.json` && file.path !== `${prefix}state.json`).map(file => file.path).sort() });
+                        files: archiveFiles.get(directory) ?? [] });
                 }
             }
             } catch (error) { report(error); }

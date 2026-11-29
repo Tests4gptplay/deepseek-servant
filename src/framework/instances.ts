@@ -408,7 +408,8 @@ export class InstanceRegistration {
                 const originals = this.files instanceof PhysicalLocalFiles && this.originalInstances ? await this.originalInstances() : []
                 // Preserve original aliases/sequence only for initial acquisition.
                 // A real physical registration supersedes its same UUID's old row.
-                const registrations = [...physicalRegistrations, ...originals.filter(row => !physicalRegistrations.some(current => current.instanceUUID === row.registration.instanceUUID)).map(row => row.registration)]
+                const physicalInstanceUUIDs = new Set(physicalRegistrations.map(current => current.instanceUUID))
+                const registrations = [...physicalRegistrations, ...originals.filter(row => !physicalInstanceUUIDs.has(row.registration.instanceUUID)).map(row => row.registration)]
                 this.assertAccount(saved, registrations.some(row => row.instanceUUID === this.config.instanceUUID),
                   registrations.filter(row => row.instanceUUID === this.config.instanceUUID).map(row => row.member))
                 const own = []

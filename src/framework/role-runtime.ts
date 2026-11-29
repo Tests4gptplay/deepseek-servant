@@ -64,13 +64,36 @@ import { FrameworkHostLoop, helperSignalWakeHash, type RoleWake, type TaskRoleNo
 import { installFrameworkRoleTools, parseDirectSignal, signalWorkerId, workerPaths, type FrameworkRoleBinding, type FrameworkRoleServices, type PlannerWorkerExecutions, type HelperRestoreInput, type HelperRepairAttempt } from './role-tools.js'
 import { withReevaluatedFileTarget } from './file-read-observation.js'
 import { foregroundTaskSignal, parseForegroundTaskSignal, taskArchiveOwnsPath, taskArchiveSelection, paths, readJson, readMemberStatus, taskIdentity, taskLifecycle, taskLifecycleKey, assertTaskLifecycle, checkTaskLifecycle, isTerminalTask, encodeJson, type TaskMetadata } from './task-files.js'
-import { FilesConflictError, FilesOutcomeUnknownError, GitFiles, withOperationChannel, withSnapshot, type FileChange, type FilesStore, type FilesSnapshot, type FilesReadRound } from './transactions.js'
+import { FilesConflictError, FilesOutcomeUnknownError, GitFiles, withOperationChannel, withSnapshot, type FileChange, type FileEntry, type FilesStore, type FilesSnapshot, type FilesReadRound } from './transactions.js'
 import {
   scanMemberRecovery, memberRecoveryEligible, createRecoveryWatch, dueRecoveryWatch,
   type RecoveryWatch, type MemberRecoveryInput, type WorkIdentity, type RecoveryRole
 } from './recovery.js'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
+/** Batch exact-path metadata only inside one immutable Git snapshot. Directory
+ * reads remain lazy so the first error and all notice/change ordering stay at
+ * the same source occurrence as the former singleton queries. */
+function exactGitEntries(files: GitFiles, snapshot: FilesSnapshot, paths: readonly string[]): (path: string) => Promise<FileEntry | undefined> {
+  const selectedByDirectory = new Map<string, Set<string>>()
+  for (const path of paths) {
+    const directory = path.slice(0, path.lastIndexOf('/') + 1)
+    const selected = selectedByDirectory.get(directory) ?? new Set<string>()
+    selected.add(path); selectedByDirectory.set(directory, selected)
+  }
+  const reads = new Map<string, Promise<Map<string, FileEntry>>>()
+  return async path => {
+    const directory = path.slice(0, path.lastIndexOf('/') + 1)
+    let read = reads.get(directory)
+    if (!read) {
+      const selected = [...(selectedByDirectory.get(directory) ?? [path])].sort()
+      read = files.listDirectory(snapshot, directory, { paths: selected })
+        .then(entries => new Map(entries.map(entry => [entry.path, entry])))
+      reads.set(directory, read)
+    }
+    return (await read).get(path)
+  }
+}
 function lastTurnBoundary(events: readonly SessionEvent[]): SessionEvent | undefined {
   for (let index = events.length - 1; index >= 0; index--) {
     const event = events[index]
@@ -3247,9 +3270,12 @@ export class FrameworkRoleRuntime {
             inputs.push({ key, before: current, after, sources })
           }
           const changes: FileChange[] = []
+          const gitEntry = authority && this.files instanceof GitFiles ? exactGitEntries(this.files, snapshot,
+            inputs.flatMap(input => input.sources.map(source => source.path))) : undefined
           for (const input of inputs) {
             for (const source of authority ? input.sources : []) {
-              const actual = (await this.files.listDirectory(snapshot, source.path.slice(0, source.path.lastIndexOf('/') + 1), { paths: [source.path] })).find(item => item.path === source.path)
+              const actual = gitEntry ? await gitEntry(source.path)
+                : (await this.files.listDirectory(snapshot, source.path.slice(0, source.path.lastIndexOf('/') + 1), { paths: [source.path] })).find(item => item.path === source.path)
               if (actual?.version === source.version) { notices.observe(source); changes.push({ path: source.path, content: null }) }
             }
             if (authority) changes.push(input.after ? authority.change(input.key, input.after) : authority.deleteChange(input.key))
@@ -3376,9 +3402,10 @@ export class FrameworkRoleRuntime {
       await this.transactions.run(commandId, { signals }, { reevaluate: true, beforeAttempt: assertLiveOwner, taskOwner: this.taskCommandOwner(binding.taskId ? binding : wake) }, async (snapshot) => {
         if (binding.taskId ?? wake.taskId) await assertTaskLifecycle(this.files, snapshot, binding.taskId ?? wake.taskId!, binding);
         const changes: Array<{ path: string; content: null }> = []
+        const gitEntry = this.files instanceof GitFiles ? exactGitEntries(this.files, snapshot, sources.map(source => source.path)) : undefined
         for (const source of sources) {
-          const directory = source.path.slice(0, source.path.lastIndexOf('/') + 1)
-          const actual = (await this.files.listDirectory(snapshot, directory, { paths: [source.path] })).find(entry => entry.path === source.path)
+          const actual = gitEntry ? await gitEntry(source.path)
+            : (await this.files.listDirectory(snapshot, source.path.slice(0, source.path.lastIndexOf('/') + 1), { paths: [source.path] })).find(entry => entry.path === source.path)
           if (!actual) continue
           if (actual.version !== source.version) continue
           notices.observe(source)
@@ -3458,8 +3485,11 @@ signals: [...new Set([...claim.initialSignals, ...claim.sources.map(source => so
         if (binding.role === 'Worker' && !binding.direct) await this.assertWorkerOwnsBusiness(binding, snapshot)
         const selected = alreadyConsumed ? await this.notifications(snapshot, binding, taskId) : []
         const sources: Array<{ path: string; version: string }> = []
-        for (const path of [...new Set(selected)].sort()) {
+        const selectedPaths = [...new Set(selected)].sort()
+        const gitEntry = this.files instanceof GitFiles ? exactGitEntries(this.files, snapshot, selectedPaths) : undefined
+        for (const path of selectedPaths) {
           const source = this.files instanceof PhysicalLocalFiles ? await this.files.fileMetadata(path)
+            : gitEntry ? await gitEntry(path)
             : (await this.files.listDirectory(snapshot, path.slice(0, path.lastIndexOf('/') + 1), { paths: [path] })).find(item => item.path === path)
           if (source) sources.push({ path: source.path, version: source.version })
         }
@@ -3564,8 +3594,10 @@ executionId: binding.executionId, run: persistContext,
       await assertOwner(snapshot)
       if (claim.taskId) await assertTaskLifecycle(this.files, snapshot, claim.taskId, claim);
       const changes: FileChange[] = []
+      const gitEntry = this.files instanceof GitFiles ? exactGitEntries(this.files, snapshot, selectedSources.map(source => source.path)) : undefined
       for (const source of selectedSources) {
-        const current = (await this.files.listDirectory(snapshot, source.path.slice(0, source.path.lastIndexOf('/') + 1), { paths: [source.path] })).find(item => item.path === source.path)
+        const current = gitEntry ? await gitEntry(source.path)
+          : (await this.files.listDirectory(snapshot, source.path.slice(0, source.path.lastIndexOf('/') + 1), { paths: [source.path] })).find(item => item.path === source.path)
         if (current?.version === source.version) { notices.observe(source); changes.push({ path: source.path, content: null }) }
       }
       return changes

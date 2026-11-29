@@ -440,15 +440,13 @@ export class FrameworkClientController {
     void this.refreshMessages().catch(() => {})
     const targetMode = mode ?? this.current.value?.activeMode
     let request: Promise<FrameworkClientView>
-    let hydration: typeof this.viewRead
     const currentHeader = this.current.value!
     const existing = this.viewRead
     if (existing && existing.mode === targetMode && existing.revision === currentHeader.revision
       && existing.collaborationId === currentHeader.collaborationId) {
-      hydration = existing
-      hydration.dirty = true; hydration.includeArchives ||= includeArchives; hydration.refreshOriginalTasks ||= refreshOriginalTasks
-      hydration.publish = publishHeader; hydration.isCurrent = isCurrent
-      request = hydration.promise
+      existing.dirty = true; existing.includeArchives ||= includeArchives; existing.refreshOriginalTasks ||= refreshOriginalTasks
+      existing.publish = publishHeader; existing.isCurrent = isCurrent
+      request = existing.promise
     } else {
       existing?.controller.abort()
       const owned = { controller: new AbortController(), mode: targetMode, revision: currentHeader.revision, collaborationId: currentHeader.collaborationId,
@@ -459,7 +457,7 @@ export class FrameworkClientController {
         && current.collaborationId === owned.collaborationId }
       // Register ownership before invoking API callbacks. Each completed read is
       // visible immediately; only actual invalidations request another read.
-      this.viewRead = owned; hydration = owned
+      this.viewRead = owned
       owned.promise = Promise.resolve().then(async () => {
         let result = currentHeader, published = !firstAcquisition && !hydrate
         try {
@@ -489,8 +487,9 @@ export class FrameworkClientController {
       })
       request = owned.promise
     }
-    const panels = await request
-    return this.refreshView(panels, includeArchives || !!hydration?.includeArchives)
+    // The owned request normalizes every eligible response before resolving.
+    // A waiter must not rebuild that projection and reapply all Task overlays.
+    return await request
   })
   private refreshView(value: FrameworkClientView, includeArchives: boolean, previousLoaded = true): FrameworkClientView {
     const current = this.current.value, fresh = { ...value, messages: [] as FrameworkClientMessage[], pageBefore: undefined as string | undefined,

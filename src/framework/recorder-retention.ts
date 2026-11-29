@@ -466,7 +466,8 @@ export async function resolveChildResultReferences(files: FilesStore, snapshot: 
   if (parent.route !== 'O' || !references.length) return [...references]
   const replacements = new Map<string, string>()
   for (const child of (await readFamily()).slice(1)) {
-    const selected = references.filter(path => taskWorkingRoots(child).some(root => within(path, root)) || path === child.sourcePath)
+    const workingRoots = taskWorkingRoots(child)
+    const selected = references.filter(path => workingRoots.some(root => within(path, root)) || path === child.sourcePath)
     if (!selected.length) continue
     const retentionPath = paths.archive(child) + '/retention.json'
     const readRetention = () => readJson<RetentionManifest>(files, snapshot, retentionPath)
