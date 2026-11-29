@@ -69,7 +69,8 @@ export class DshSessionReader {
       const header = live?.header ?? opened!.header
       const inherited = live?.inheritedEventCount ?? opened!.inheritedEventCount
       const projected = this.ctx.get('sessionProjections')?.restore({}, events, SessionLogOffset(0), header, inherited)
-      const inbox = projected?.checkpoint.inbox?.val as InboxState | undefined
+      // DSH keeps the wire view flat even when its internal checkpoint stores queues and claims separately.
+      const inbox = projected?.snapshot.values.inbox as unknown as InboxState | undefined
       return deriveNativeInputs(events, inbox, this.ctx.agents.get(id)?.status === 'running')
     } finally { await opened?.close() }
   }
@@ -100,7 +101,7 @@ export class DshSessionReader {
       const header = live?.header ?? opened!.header
       const inherited = live?.inheritedEventCount ?? opened!.inheritedEventCount
       const projected = this.ctx.get('sessionProjections')?.restore({}, events, SessionLogOffset(0), header, inherited)
-      const inbox = projected?.checkpoint.inbox?.val as InboxState | undefined
+      const inbox = projected?.snapshot.values.inbox as unknown as InboxState | undefined
       const boundary = projected?.checkpoint.turnBoundary?.val as TurnBoundaryProjection | undefined
       base.lifecycleKnown = inbox !== undefined && boundary !== undefined
       base.eventCount = events.length
