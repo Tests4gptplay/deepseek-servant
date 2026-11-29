@@ -7,10 +7,6 @@ export function linkedChild(parent: TaskMetadata, child: TaskMetadata): boolean 
     && child.parent.owner === parent.owner && (parent.children ?? []).some(link => link.taskId === child.taskId
       && link.objectiveId === child.parent!.objectiveId && link.member === child.owner)
 }
-const linkedChildFrom = (parent: TaskMetadata, child: TaskMetadata,
-  links: readonly NonNullable<TaskMetadata['children']>[number][]): boolean =>
-  parent.taskId !== child.taskId && parent.route === 'O' && (child.route === 'P' || child.route === 'O') && child.parent?.taskId === parent.taskId
-  && child.parent.owner === parent.owner && links.some(link => link.objectiveId === child.parent!.objectiveId && link.member === child.owner)
 export async function taskFamily(files: FilesStore, snapshot: FilesSnapshot, taskId: string,
   readTask = (id: string) => readJson<TaskMetadata>(files, snapshot, paths.task(id))): Promise<TaskMetadata[]> {
   const parent = await readTask(taskId)
@@ -22,16 +18,9 @@ export async function taskFamily(files: FilesStore, snapshot: FilesSnapshot, tas
   // repository-wide task scan. All edges remain reciprocal and snapshot-scoped.
   for (let index = 0; index < result.length; index++) {
     const current = result[index]!
-    const linksByTaskId = new Map<string, NonNullable<TaskMetadata['children']>>()
-    for (const link of current.route === 'O' ? current.children ?? [] : []) {
-      const id = link.taskId
-      const links = linksByTaskId.get(id)
-      if (links) links.push(link)
-      else linksByTaskId.set(id, [link])
-    }
-    for (const [id, links] of linksByTaskId) {
+    for (const id of new Set((current.route === 'O' ? current.children ?? [] : []).map(link => link.taskId))) {
       const child = await readTask(id)
-      if (!child || child.taskId !== id || !linkedChildFrom(current, child, links)) throw new Error('Task child association is missing or inconsistent: ' + id)
+      if (!child || child.taskId !== id || !linkedChild(current, child)) throw new Error('Task child association is missing or inconsistent: ' + id)
       if (visited.has(id)) throw new Error('Task child association is cyclic: ' + id)
       visited.add(id)
       result.push(child)

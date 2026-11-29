@@ -1565,8 +1565,7 @@ export class FrameworkRoleRuntime {
     return occupied.size
   }
   async foregroundProcessing(): Promise<{ executionId: string; turnId: string; startedAt?: number } | undefined> {
-    let record: RoleRecord | undefined
-    for (const candidate of this.roleRecords.values()) if (candidate.identity.role === 'Foreground') { record = candidate; break }
+    const record = [...this.roleRecords.values()].find(row => row.identity.role === 'Foreground')
     if (this.closed || !record || record.released || record.stopped) return;
     const owned = this.native.get(record.identity.workId, record.identity.executionId);
     if (!owned || owned !== this.native.get(record.identity.workId) || owned.sessionId !== record.sessionId || String(owned.actualAgent.session.id) !== record.sessionId || owned.actualAgent.status !== "running") return;
@@ -1578,8 +1577,7 @@ export class FrameworkRoleRuntime {
     };
   }
   foregroundProcessGroups(): readonly DshForegroundProcessGroup[] {
-    let record: RoleRecord | undefined
-    for (const candidate of this.roleRecords.values()) if (candidate.identity.role === 'Foreground') { record = candidate; break }
+    const record = [...this.roleRecords.values()].find((row) => row.identity.role === "Foreground");
     if (this.closed || !record || record.released || record.stopped) return [];
     const owned = this.native.get(record.identity.workId, record.identity.executionId);
     if (!owned || owned !== this.native.get(record.identity.workId) || owned.sessionId !== record.sessionId || String(owned.actualAgent.session.id) !== record.sessionId) return [];
@@ -1639,27 +1637,20 @@ export class FrameworkRoleRuntime {
     }
   }
   executionViews(taskId?: string, lifecycleId?: string): Array<{ workId: string; executionId: string; sessionId: string; role: RecoveryRole; state: string; member?: string; workerId?: string; detail?: string }> {
-    const views: Array<{ workId: string; executionId: string; sessionId: string; role: RecoveryRole; state: string; member?: string; workerId?: string; detail?: string }> = []
-    for (const record of this.roleRecords.values()) {
-      if (!(!taskId || record.identity.taskId === taskId || record.lastWake?.taskId === taskId)
-        || lifecycleId !== void 0 && taskLifecycle(record.identity.taskId ? record.identity : record.lastWake ?? {}) !== lifecycleId) continue
-      views.push({
-        workId: record.identity.workId, executionId: record.identity.executionId, sessionId: record.sessionId, role: record.identity.role,
-        state: record.stopUnknown ? 'unconfirmed' : record.stopped ? 'stopped' : this.active(record) ? 'running' : 'idle',
-        member: record.identity.member, workerId: record.identity.workerId, detail: record.stopUnknown?.reason
-      })
-    }
-    return views
+    return [...this.roleRecords.values()].filter((record) => (!taskId || record.identity.taskId === taskId || record.lastWake?.taskId === taskId) && (lifecycleId === void 0 || taskLifecycle(record.identity.taskId ? record.identity : record.lastWake ?? {}) === lifecycleId)).map(record => ({
+      workId: record.identity.workId, executionId: record.identity.executionId, sessionId: record.sessionId, role: record.identity.role,
+      state: record.stopUnknown ? 'unconfirmed' : record.stopped ? 'stopped' : this.active(record) ? 'running' : 'idle',
+      member: record.identity.member, workerId: record.identity.workerId, detail: record.stopUnknown?.reason
+    }));
   }
   executing(role: RecoveryRole, taskId?: string, workerId?: string, directId?: string): boolean {
     if (directId !== undefined) {
       const record = this.roleRecords.get(this.roleKey(role, undefined, workerId, directId))
       return !!record && this.active(record)
     }
-    for (const record of this.roleRecords.values()) if (record.identity.role === role
+    return [...this.roleRecords.values()].some(record => record.identity.role === role
       && (taskId === undefined || record.identity.taskId === taskId)
-      && (workerId === undefined || record.identity.workerId === workerId) && this.active(record)) return true
-    return false
+      && (workerId === undefined || record.identity.workerId === workerId) && this.active(record))
   }
   private organizerWakeWrites = new Map<string, Promise<boolean>>()
   private helperWakeWrites = new Map<string, Promise<boolean>>()
@@ -7338,19 +7329,7 @@ executionId: binding.executionId, run: persistContext,
         const unresolved: Array<{ identity: WorkIdentity; sessionId: string; reason: string; jobs: string[] }> = []
         phase = 'continuations'
         let targetFailed = false
-        const restoreTargets = row.value.targets
-        const targetsByOwner = new Map<string, Map<string, typeof restoreTargets[number]>>()
-        for (const target of restoreTargets) {
-          if (typeof target.identity.executionId !== 'string' || typeof target.sessionId !== 'string') continue
-          let sessions = targetsByOwner.get(target.identity.executionId)
-          if (!sessions) targetsByOwner.set(target.identity.executionId, sessions = new Map())
-          if (!sessions.has(target.sessionId)) sessions.set(target.sessionId, target)
-        }
-        const restoredTarget = (saved: typeof restoreTargets[number]) =>
-          typeof saved.identity.executionId === 'string' && typeof saved.sessionId === 'string'
-            ? targetsByOwner.get(saved.identity.executionId)?.get(saved.sessionId)
-            : restoreTargets.find(value => value.identity.executionId === saved.identity.executionId && value.sessionId === saved.sessionId)
-        for (const target of restoreTargets) {
+        for (const target of row.value.targets) {
           if (this.closed) return
           if (target.complete) continue
           activeTarget = target.identity.executionId
@@ -7371,7 +7350,7 @@ executionId: binding.executionId, run: persistContext,
                 target.complete = true
                 await this.updateSafetyRestoreRow<HostRestore>(row.key, commandId, (current) => ({
                   ...current,
-                  targets: (current.targets ?? restoreTargets).map((saved) => saved.complete ? saved : restoredTarget(saved) ?? saved)
+                  targets: (current.targets ?? row.value.targets)!.map((saved) => saved.complete ? saved : row.value.targets!.find(value => value.identity.executionId === saved.identity.executionId && value.sessionId === saved.sessionId) ?? saved)
                 }));
                 return;
               }
@@ -7396,7 +7375,7 @@ executionId: binding.executionId, run: persistContext,
               target.complete = true
               await this.updateSafetyRestoreRow<HostRestore>(row.key, commandId, (current) => ({
                 ...current,
-                targets: (current.targets ?? restoreTargets).map((saved) => saved.complete ? saved : restoredTarget(saved) ?? saved)
+                targets: (current.targets ?? row.value.targets)!.map((saved) => saved.complete ? saved : row.value.targets!.find(value => value.identity.executionId === saved.identity.executionId && value.sessionId === saved.sessionId) ?? saved)
               }));
             });
             if (this.closed) return
@@ -7801,11 +7780,7 @@ executionId: binding.executionId, run: persistContext,
         const cachePath = paths.cache(taskId), cache = await readJson<{ version: number; links: Array<{ kind: string; path: string }> }>(this.files, snapshot, cachePath);
         if (cache && (cache.version !== 1 || !Array.isArray(cache.links))) throw new Error("Existing Recorder Cache is malformed; preserve it for diagnosis.");
         const links = [...cache?.links ?? []];
-        const linkedPaths = new Set(links.map(link => link.path))
-        for (const path of [sourcePath, paths.task(taskId), ...selectedRecords]) if (!linkedPaths.has(path)) {
-          links.push({ kind: "file", path })
-          linkedPaths.add(path)
-        }
+        for (const path of [sourcePath, paths.task(taskId), ...selectedRecords]) if (!links.some((link) => link.path === path)) links.push({ kind: "file", path: path });
         changes.push({ path: cachePath, content: encodeJson({ ...cache, version: 1, links }) });
         if (this.files instanceof PhysicalLocalFiles) physicalPlan = {
           task: metadata, source: { path: sourcePath, text: source },

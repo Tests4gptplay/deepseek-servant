@@ -30,7 +30,7 @@ interface Entry { path: string; sha: string; type: 'blob' | 'tree' | 'commit'; m
 interface Commit { tree: string; parents: string[]; message: string; timestamp: number }
 interface ObjectCache {
   channel: GitOperationChannel
-  transport: GitObjectBackend; broken?: boolean; trees: Map<string, Entry[]>; treeNames: Map<string, Map<string, Entry>>; commits: Map<string, Commit>; metadata: Set<string>; present: Set<string>
+  transport: GitObjectBackend; broken?: boolean; trees: Map<string, Entry[]>; commits: Map<string, Commit>; metadata: Set<string>; present: Set<string>
   writtenBlobs: Map<string, string>; fetching: Map<string, Promise<void>>; negotiationTip?: string; dirty: boolean; floorBytes: number; hotBlobs: Map<string, { bytes: number; used: number }>; active: number; retired: boolean
   snapshots: Map<State, WeakRef<GitSnapshot>>; pending: Set<string>; replacing?: Promise<void>; released: boolean
 }
@@ -126,7 +126,7 @@ export class RemoteGitRepository implements GitRepository {
     void cache.transport.ready?.(scope.signal).catch(() => {})
   }
   private newCache(channel: GitOperationChannel, transport: GitObjectBackend = new DulwichGitBackend(this.options.dulwich)): ObjectCache {
-    return { channel, transport, trees: new Map(), treeNames: new Map(), commits: new Map(), metadata: new Set(), present: new Set(), writtenBlobs: new Map(), fetching: new Map(),
+    return { channel, transport, trees: new Map(), commits: new Map(), metadata: new Set(), present: new Set(), writtenBlobs: new Map(), fetching: new Map(),
       dirty: false, floorBytes: 0, hotBlobs: new Map(), active: 0, retired: false, released: false, snapshots: new Map(), pending: new Set() }
   }
   private retire(work: Promise<void>): void {
@@ -490,12 +490,7 @@ export class RemoteGitRepository implements GitRepository {
     }
     if (duplicate) throw new Error('Duplicate names in Git tree object.')
     session.cache.trees.set(id, entries)
-    session.cache.treeNames.set(id, byName)
     return entries
-  }
-  private async treeEntry(session: Session, id: string, name: string): Promise<Entry | undefined> {
-    await this.tree(session, id)
-    return session.cache.treeNames.get(id)?.get(name)
   }
   private makeSnapshot(session: Session, head: string, tree: string, signal?: AbortSignal, observedHead = false): GitSnapshot {
     const { scope, cache } = session
@@ -548,7 +543,7 @@ export class RemoteGitRepository implements GitRepository {
     if (!physical) return { path: '', type: 'tree', mode: '040000', sha: id }
     const parts = physical.split('/')
     for (let index = 0; index < parts.length; index++) {
-      const entry = await this.treeEntry(session, id, parts[index]!)
+      const entry = (await this.tree(session, id)).find(entry => entry.path === parts[index])
       if (!entry) return
       if (index === parts.length - 1) return entry
       if (entry.type !== 'tree') return
@@ -580,7 +575,7 @@ export class RemoteGitRepository implements GitRepository {
         const physical = this.physical(session.scope, path), parts = physical.split('/')
         let tree = snapshot.tree
         for (let index = 0; index < parts.length; index++) {
-          const found = await this.treeEntry(session, tree, parts[index]!)
+          const found = (await this.tree(session, tree)).find(row => row.path === parts[index])
           if (!found) return null
           if (index === parts.length - 1 || found.type !== 'tree') return [index, found.type, found.mode, found.sha]
           tree = found.sha
@@ -826,7 +821,6 @@ export class RemoteGitRepository implements GitRepository {
       if (!oid(id)) throw new Error('Git returned an invalid tree id.')
       const rows = [...entries.values()]
       session.cache.trees.set(id, rows)
-      session.cache.treeNames.set(id, new Map(rows.map(entry => [entry.path, entry])))
       return id
     }
     return edit(baseTree, writes)
