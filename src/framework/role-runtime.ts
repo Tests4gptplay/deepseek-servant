@@ -659,7 +659,10 @@ export class FrameworkRoleRuntime {
     if (!Number.isSafeInteger(workerSeats) || workerSeats < 0) throw new Error('Worker seats must be a nonnegative integer.')
     const previous = this.config.workerSeats
     this.config.workerSeats = workerSeats
-    if ((previous === 0) === (workerSeats === 0) && !(workerSeats === 0 && retryBackgroundStop)) return Promise.resolve()
+    if ((previous === 0) === (workerSeats === 0) && !(workerSeats === 0 && retryBackgroundStop)) {
+      if (workerSeats > previous) this.startOwnedPump()
+      return Promise.resolve()
+    }
     // This is a user configuration transition, not a wait added to message dispatch.
     // Foreground keeps its existing Host driver and native execution throughout.
     return this.backgroundTransition = this.backgroundTransition.catch(() => {}).then(async () => {
@@ -681,11 +684,33 @@ export class FrameworkRoleRuntime {
         const failures = stopped.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason)
         if (failures.length) throw new AggregateError(failures, 'Some background executions did not finish closing.')
       } else {
-        const facts = await this.readStartupRecoveryFacts()
-        await Promise.all([...this.roleRecords.values()].filter(record => record.identity.role !== 'Foreground' && record.stopped && !record.businessTransferred)
-          .map(async record => this.startupRecovery({ taskId: await this.currentTask(record), workId: record.identity.workId, facts })))
+        const targets = [...this.roleRecords.values()].filter(record => record.identity.role !== 'Foreground' && record.stopped
+          && !record.businessTransferred && !record.released && !record.completedRound)
+        for (const record of targets) this.startMaintenance('worker-seat-resume:' + record.identity.executionId,
+          async () => { try { await this.resumeStoppedRole(record) } finally { this.startOwnedPump() } },
+          { identity: record.identity, stage: 'worker-seat-resume' })
         this.startOwnedPump()
       }
+    })
+  }
+  private async resumeStoppedRole(record: RoleRecord): Promise<void> {
+    await this.serialWork(record.identity.workId, async () => {
+      const current = this.roleRecords.get(record.identity.workId)
+      if (!current || current.identity.executionId !== record.identity.executionId || !current.stopped
+        || current.businessTransferred || current.released || current.completedRound) return
+      const original = current.delivery?.request ?? current.lastWake
+      if (!original) return
+      if (current.gitSettledWakeId === original.id) {
+        const mayHaveQuestion = !!current.identity.taskId && ['Planner', 'Worker', 'Recorder'].includes(current.identity.role)
+        if (!mayHaveQuestion || !(await new DshSessionReader(this.ctx).inspect(current.sessionId)).unansweredQuestionCallIds?.length) return
+      }
+      const request: RoleWake = {
+        ...original,
+        id: 'worker-seats-resume:' + current.identity.executionId,
+        reason: 'user-resume',
+        context: { ...original.context, userRequestedResume: true }
+      }
+      await this.arrangeNativeContinuation(current, request.context!, undefined, request.id, request, request)
     })
   }
   private backgroundDisabled(role: RoleWake['role']): boolean {
@@ -1576,14 +1601,17 @@ export class FrameworkRoleRuntime {
       && taskLifecycle(delivery.request) === taskLifecycle(line.identity)
       && line.gitSettledWakeId !== delivery.request.id
   }
-  private occupiedWorkerSeats(excluding?: string, taskId?: string, directWorkId?: string): number {
+  private occupiedWorkerSeats(excluding?: string, taskId?: string, directWorkId?: string, recovering = false): number {
     // A direct Worker is its own short task; normal Workers share only their Task.
     const bucket = taskId ?? directWorkId ?? excluding
     const matches = (workId: string, task?: string) => bucket === undefined || (task ?? workId) === bucket
     const occupied = new Set([...this.workerAdmissions ?? []].filter(workId =>
       matches(workId, this.workerAdmissionTasks?.get(workId))))
-    for (const record of this.roleRecords.values()) if (this.workerSeatOccupied(record)
-      && matches(record.identity.workId, record.identity.taskId)) occupied.add(record.identity.workId)
+    for (const record of this.roleRecords.values()) {
+      const line = this.workerLineRecord(record)
+      if (recovering && line.stopped) continue
+      if (this.workerSeatOccupied(line) && matches(line.identity.workId, line.identity.taskId)) occupied.add(line.identity.workId)
+    }
     if (excluding) occupied.delete(excluding)
     return occupied.size
   }
@@ -2140,7 +2168,7 @@ export class FrameworkRoleRuntime {
       || state.held === true || state.ownershipHeld === true || (request.role === 'Foreground' && !!this.pendingForegroundResets?.size)
       || (!!record && !ownAdmission && (this.active(record) || request.role === 'Foreground' && record.completedRound && !record.stopped))
       || (!!record && !record.businessTransferred && !record.stopped && !!(record.stopIntent || record.stopUnknown || this.stopOperations?.has(JSON.stringify([key, record.identity.executionId]))))
-      || (request.role === 'Worker' && this.occupiedWorkerSeats(key, request.taskId, key) >= this.config.workerSeats)
+      || (request.role === 'Worker' && this.occupiedWorkerSeats(key, request.taskId, key, !!state.wake.recovery) >= this.config.workerSeats)
   }
   private markWakeNativeAccepted(key: string): void {
     const state = this.localWakeAdmissions.get(key)
@@ -2590,7 +2618,7 @@ export class FrameworkRoleRuntime {
           if (request.role === 'Worker') {
             // Reserve synchronously before any durable write or native factory await.
             // The same work owns one seat across opening, sending and active execution.
-            if (this.occupiedWorkerSeats(key, request.taskId) >= this.config.workerSeats) return
+            if (this.occupiedWorkerSeats(key, request.taskId, key, !!row.value.recovery) >= this.config.workerSeats) return
               ; (this.workerAdmissions ??= new Set()).add(key)
               ; (this.workerAdmissionTasks ??= new Map()).set(key, request.taskId ?? key)
           }
@@ -2705,7 +2733,7 @@ export class FrameworkRoleRuntime {
               async snapshot => await this.files.read(snapshot, path) === undefined ? [{ path, content: '' }] : [])
           }
           if (taskWorkspace) binding.taskWorkspace = taskWorkspace;
-          const resume = await this.gateway.exists(record.sessionId)
+          const resume = questionSession !== undefined || (!createdForAdmission && await this.gateway.exists(record.sessionId))
           if (this.closed) return
           if (await cancelledAdmission(true)) return
             ;
@@ -5663,6 +5691,7 @@ executionId: binding.executionId, run: persistContext,
         continue
       }
       if (record.identity.role === 'Foreground' && this.pendingForegroundResets?.size) continue
+      if (record.stopped && this.backgroundDisabled(record.identity.role)) continue
       if (this.workerLineRecord(record).businessTransferred || record.released) continue
       try {
         if (await this.diagnoseMissingTask(record)) {
