@@ -158,7 +158,8 @@ interface SilentTaskRound { target: WorkIdentity; sessionId: string; wakeId: str
 interface RoleRestore extends SafetyRepairContext { silentRound?: SilentTaskRound; debugPath?: string; taskOwner?: { taskId: string; lifecycleId?: string }; commandId: string; createdAt: string; input: HelperRestoreInput; complete: boolean; resolvedTarget?: WorkIdentity; admissionWakeId?: string; continuationId?: string; outcome?: string }
 interface HostRestore extends SafetyRepairContext { debugPath?: string; commandId: string; requester?: FrameworkRoleBinding; input: { facts: string; hypotheses: string; actionsTaken: string; continuation: string }; createdAt: string; complete: boolean; managerPublications?: Array<{ taskId: string; lifecycleId?: string; member: string; role: 'Planner' | 'Organizer' }>; targets?: Array<{ identity: WorkIdentity; sessionId: string; complete?: boolean; outcome?: 'superseded' | 'released' | 'user-stopped' | 'arranged' | 'no-continuation' }> }
 interface ObservationRecord { pending: ScheduledObservation; complete: boolean; stopStarted?: boolean }
-interface StartupRecoveryFacts { restoring: Set<string>; recovered: Set<string> }
+interface PendingStartupRecovery { key: string; wakeId: string; targetExecutionId?: string }
+interface StartupRecoveryFacts { restoring: Set<string>; recovered: Set<string>; pendingRecoveries: Map<string, PendingStartupRecovery[]> }
 interface RecoveryWatchRecord { markerVersion?: string; taskId?: string; lifecycleId?: string; member?: string; watch?: RecoveryWatch; released?: boolean }
 export interface RuntimeConfiguration {
   scope: string
@@ -5683,10 +5684,40 @@ executionId: binding.executionId, run: persistContext,
     const recovered = new Set(wakes
       .filter(row => !row.value.delivered && row.value.request.reason === 'startup-recovery' && !this.transferredWorkerWake(row.value))
       .map(row => this.requestKey(row.value.request)))
-    return this.startupRecoveryFacts = { restoring, recovered }
+    const pendingRecoveries = new Map<string, PendingStartupRecovery[]>()
+    for (const row of wakes) if (!row.value.delivered && row.value.recovery) {
+      const workId = this.requestKey(row.value.request), candidates = pendingRecoveries.get(workId) ?? []
+      candidates.push({ key: row.key, wakeId: row.value.request.id, targetExecutionId: row.value.recovery.targetExecutionId })
+      pendingRecoveries.set(workId, candidates)
+    }
+    return this.startupRecoveryFacts = { restoring, recovered, pendingRecoveries }
+  }
+  private reconcilePendingStartupRecovery(record: RoleRecord, pendingRecoveries: Map<string, PendingStartupRecovery[]>): Promise<{ owning: boolean; record?: RoleRecord }> {
+    const workId = record.identity.workId
+    return this.serialWork(workId, async () => {
+      let current = this.roleRecords.get(workId)
+      if (!current) return { owning: false }
+      for (const candidate of pendingRecoveries.get(workId) ?? []) {
+        const deliveryId = current.delivery?.request.id
+        if (candidate.targetExecutionId !== current.identity.executionId && candidate.wakeId !== deliveryId) continue
+        const wake = await this.records.get<WakeRecord>(candidate.key)
+        if (!wake || wake.delivered || !wake.recovery || this.requestKey(wake.request) !== workId) continue
+        current = this.roleRecords.get(workId)
+        if (!current) return { owning: false }
+        if (wake.recovery.targetExecutionId === current.identity.executionId
+          || wake.request.id === current.delivery?.request.id && current.delivery.confirmed === false) return { owning: true, record: current }
+        if (wake.request.id === current.delivery?.request.id && current.delivery.confirmed) {
+          await this.confirmAdoptedWakes(wake.request, wake.recovery)
+          await this.updateWake(candidate.key, value => value && !value.delivered && value.recovery
+            && value.request.id === wake.request.id && this.requestKey(value.request) === workId
+            ? { ...value, delivered: true, admission: undefined } : undefined)
+        }
+      }
+      return { owning: false, record: this.roleRecords.get(workId) }
+    })
   }
   private async startupRecovery(selected?: { taskId?: string; workId?: string; foregroundOnly?: true; facts: StartupRecoveryFacts }): Promise<void> {
-    const { restoring, recovered } = selected?.facts ?? await this.readStartupRecoveryFacts()
+    const { restoring, recovered, pendingRecoveries } = selected?.facts ?? await this.readStartupRecoveryFacts()
     // Only the delayed legacy Foreground retry is narrower than the ordinary
     // startup scan; direct and Helper workId retries keep their old behavior.
     const members = selected?.foregroundOnly ? [] : await withSnapshot(this.files, async snapshot => {
@@ -5708,14 +5739,14 @@ executionId: binding.executionId, run: persistContext,
         // result must not hold the other unbound Foreground/Helper/direct roles.
         const workId = record.identity.workId
         this.startMaintenance('startup-direct:' + workId, () => this.startupRecovery({
-          taskId: selected?.taskId, workId, facts: { restoring, recovered }
+          taskId: selected?.taskId, workId, facts: { restoring, recovered, pendingRecoveries }
         }))
         continue
       }
       if (this.files instanceof PhysicalLocalFiles && !selected?.workId && record.identity.role === 'Helper') {
         const workId = record.identity.workId
         this.startMaintenance('startup-helper:' + workId, () => this.startupRecovery({
-          taskId: selected?.taskId, workId, facts: { restoring, recovered }
+          taskId: selected?.taskId, workId, facts: { restoring, recovered, pendingRecoveries }
         }))
         continue
       }
@@ -5800,6 +5831,15 @@ executionId: binding.executionId, run: persistContext,
           if (!current.stopped) await this.saveRole({ ...current, stopped: true })
           record = this.roleRecords.get(record.identity.workId)!;
         } catch (error) { this.error(error, { identity: record.identity, stage: 'startup-disposed-reconciliation' }); continue }
+      }
+      try {
+        const pending = await this.reconcilePendingStartupRecovery(record, pendingRecoveries)
+        if (pending.owning) { recovered.add(record.identity.workId); continue }
+        if (!pending.record || pending.record.released || this.workerLineRecord(pending.record).businessTransferred) continue
+        record = pending.record
+      } catch (error) {
+        recovered.add(record.identity.workId)
+        this.error(error, { identity: record.identity, stage: 'startup-pending-recovery' }); continue
       }
       if (record.stopped) {
         try {
