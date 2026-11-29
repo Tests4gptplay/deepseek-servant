@@ -45,6 +45,8 @@ The two independently developed projects show **architectural convergence** in s
 - **Per-role background models:** Choose models separately for Organizer, Planner, Worker, Recorder and Helper. Roles without an override follow the foreground model.
 - **Worker lifecycle controls:** At the soft limit, a Worker organizes its progress and prepares a W2W handoff, while retaining the option to finish and deliver directly to the Planner when appropriate. At the hard limit, the Host takes over the current Worker and performs a W2W handoff. Either limit can be left unset.
 
+[Worker lifecycle acceptance record (Chinese)](https://github.com/Tests4gptplay/deepseek-servant/blob/codex/0.6.0-role-models/docs/testing/0.6.0-worker-lifecycle-acceptance.md)
+
 ## What’s new in 0.5.5
 
 - Folder browsing and creation continue to use DSH’s native directory-browser component, without a fixed version requirement from DSS.
