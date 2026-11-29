@@ -170,8 +170,9 @@ export class DshStorageAdapter implements StoragePort {
       pending = (async () => {
         if (this.closed) throw new Error('The selected record store is closed.')
         const digest = (value: string) => createHash('sha256').update(value).digest('hex')
-        const key = 'framework-user-controls/' + digest(scope)
-        const folder = path.join(this.directory, DATA_FOLDER, 'other', digest(scope).slice(0, 32) + '--' + digest(key))
+        const scopeDigest = digest(scope)
+        const key = 'framework-user-controls/' + scopeDigest
+        const folder = path.join(this.directory, DATA_FOLDER, 'other', scopeDigest.slice(0, 32) + '--' + digest(key))
         const kind = await lstat(folder).catch(error => { if (error.code === 'ENOENT') return undefined; throw error })
         if (!kind) return undefined
         if (!kind.isDirectory() || kind.isSymbolicLink()) throw new Error('The original Local control folder is not an ordinary directory: ' + folder)

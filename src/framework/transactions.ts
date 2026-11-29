@@ -1,10 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { GitDirectoryIndex } from './git-directory-index.js'
 import type { GitReadDependencies, GitDependencyList } from '../experimental/private-git/contracts.js'
-import { matchesFileSelection, mayContainSelectedFiles, fileSelectionKey, type FileListSelection } from './file-list-selection.js'
+import { compileFileSelection, compileMayContainSelectedFiles, fileSelectionKey, type FileListSelection } from './file-list-selection.js'
 export type { FileListSelection } from './file-list-selection.js'
 import { observedFileBytes, observedFileList } from './file-read-observation.js'
-import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { GitSnapshot, GitChange, GitReceipt, RepoConnection, GitReadPlan, GitOperationChannel } from '../experimental/private-git/contracts.js'
 import { GitConflictError } from '../experimental/private-git/github.js'
@@ -190,7 +189,14 @@ export class GitFiles implements FilesStore {
   async listDirectoryNames(snapshot: FilesSnapshot, prefix: string, selection?: FileListSelection): Promise<string[]> {
     this.dependencies.get(snapshot)?.lists.push({ prefix: 'dss-coop/' + directoryPrefix(prefix), recursive: false, namesOnly: true, ...(selection ? { selection: structuredClone(selection) } : {}) })
     const result = await this.repository.listDirectory(this.native(snapshot), 'dss-coop/' + directoryPrefix(prefix))
-    return result.filter(entry => entry.type === 'blob').map(entry => entry.path.slice('dss-coop/'.length)).filter(path => matchesFileSelection(path, selection)).sort()
+    const matchesSelection = compileFileSelection(selection)
+    const paths: string[] = []
+    for (const entry of result) {
+      if (entry.type !== 'blob') continue
+      const path = entry.path.slice('dss-coop/'.length)
+      if (matchesSelection(path)) paths.push(path)
+    }
+    return paths.sort()
   }
   private readonly snapshots = new WeakMap<FilesSnapshot, GitSnapshot>()
   private readonly aliasSignals = new WeakMap<FilesSnapshot, AbortSignal>()
@@ -304,11 +310,12 @@ export class GitFiles implements FilesStore {
       // Exclude unrelated subtrees before traversal. The dependency verifier
       // uses the same archive boundary or exact command-path structure.
       selectedEntries = []
+      const mayContainSelection = compileMayContainSelectedFiles(selection)
       const visit = async (directory: string): Promise<void> => {
         for (const entry of await this.repository.listDirectory(native, directory)) {
           const logicalPath = entry.path.slice('dss-coop/'.length)
           if (entry.type === 'tree') {
-            if (mayContainSelectedFiles(logicalPath, selection)) await visit(entry.path)
+            if (mayContainSelection(logicalPath)) await visit(entry.path)
           }
           else if (entry.type === 'blob') selectedEntries.push([entry.path, entry.sha])
         }
@@ -318,21 +325,34 @@ export class GitFiles implements FilesStore {
       await this.repository.list(native, remote)
       selectedEntries = [...native.files].filter(([path]) => path.startsWith(remote))
     }
-    const result = selectedEntries.map(([path, version]) => ({
-      path: path.slice('dss-coop/'.length), version,
-      ...(isEmptyGitBlob(version) ? { bytes: 0, empty: true } : { empty: false }),
-    })).filter(entry => matchesFileSelection(entry.path, selection)).sort((a, b) => a.path.localeCompare(b.path))
+    const matchesSelection = compileFileSelection(selection)
+    const result: FileEntry[] = []
+    for (const [path, version] of selectedEntries) {
+      const entry: FileEntry = {
+        path: path.slice('dss-coop/'.length), version,
+        ...(isEmptyGitBlob(version) ? { bytes: 0, empty: true } : { empty: false }),
+      }
+      if (matchesSelection(entry.path)) result.push(entry)
+    }
+    result.sort((a, b) => a.path.localeCompare(b.path))
     observedFileList(this.observationOwners.get(snapshot) ?? snapshot, 'list', logical + fileSelectionKey(selection), result)
     return result
   }
   async listDirectory(snapshot: FilesSnapshot, prefix: string, selection?: FileListSelection): Promise<FileEntry[]> {
     this.dependencies.get(snapshot)?.lists.push({ prefix: 'dss-coop/' + directoryPrefix(prefix), recursive: false, ...(selection ? { selection: structuredClone(selection) } : {}) })
     const entries = await this.repository.listDirectory(this.native(snapshot), 'dss-coop/' + directoryPrefix(prefix))
-    const result = entries.filter(entry => entry.type === 'blob').map(entry => ({
-      path: entry.path.slice('dss-coop/'.length), version: entry.sha,
-      ...(entry.size === undefined ? {} : { bytes: entry.size }),
-      empty: entry.size === 0 || isEmptyGitBlob(entry.sha),
-    })).filter(entry => matchesFileSelection(entry.path, selection)).sort((a, b) => a.path.localeCompare(b.path))
+    const matchesSelection = compileFileSelection(selection)
+    const result: FileEntry[] = []
+    for (const entry of entries) {
+      if (entry.type !== 'blob') continue
+      const selected: FileEntry = {
+        path: entry.path.slice('dss-coop/'.length), version: entry.sha,
+        ...(entry.size === undefined ? {} : { bytes: entry.size }),
+        empty: entry.size === 0 || isEmptyGitBlob(entry.sha),
+      }
+      if (matchesSelection(selected.path)) result.push(selected)
+    }
+    result.sort((a, b) => a.path.localeCompare(b.path))
     observedFileList(this.observationOwners.get(snapshot) ?? snapshot, 'directory', directoryPrefix(prefix) + fileSelectionKey(selection), result)
     return result
   }
@@ -345,10 +365,15 @@ export class GitFiles implements FilesStore {
     if (!this.repository.directoryIndex) {
       if (recursive) {
         await this.repository.list(native, remote)
-        return Object.freeze([...native.files].filter(([path]) => path.startsWith(remote)).map(([path, version]) => Object.freeze({ path: path.slice('dss-coop/'.length), version })))
+        const result: FileEntry[] = []
+        for (const [path, version] of native.files) if (path.startsWith(remote))
+          result.push(Object.freeze({ path: path.slice('dss-coop/'.length), version }))
+        return Object.freeze(result)
       }
-      return Object.freeze((await this.repository.listDirectory(native, remote)).filter(entry => entry.type === 'blob')
-        .map(entry => Object.freeze({ path: entry.path.slice('dss-coop/'.length), version: entry.sha })))
+      const result: FileEntry[] = []
+      for (const entry of await this.repository.listDirectory(native, remote)) if (entry.type === 'blob')
+        result.push(Object.freeze({ path: entry.path.slice('dss-coop/'.length), version: entry.sha }))
+      return Object.freeze(result)
     }
     const key = JSON.stringify([remote, recursive])
     const index = await this.repository.directoryIndex(native, remote, this.discoveryIndexes.get(key), { recursive })
@@ -358,10 +383,12 @@ export class GitFiles implements FilesStore {
     const membership = index.directory ?? index
     let entries = this.discoveryEntries.get(membership)
     if (!entries) {
-      entries = Object.freeze(index.entries.filter(entry => entry.type === 'blob').map(entry => Object.freeze({
-        path: entry.path.slice('dss-coop/'.length), version: entry.sha,
-        empty: isEmptyGitBlob(entry.sha),
-      })))
+      const selected: FileEntry[] = []
+      for (const entry of index.entries) if (entry.type === 'blob') selected.push(Object.freeze({
+          path: entry.path.slice('dss-coop/'.length), version: entry.sha,
+          empty: isEmptyGitBlob(entry.sha),
+        }))
+      entries = Object.freeze(selected)
       this.discoveryEntries.set(membership, entries)
     }
     return entries
@@ -405,8 +432,12 @@ export class GitFiles implements FilesStore {
       ? fresh.original : record.operation
     const captured = changes.map(change => change.bytes !== undefined ? { path: 'dss-coop/' + change.path, bytes: Buffer.from(change.bytes) } : { path: 'dss-coop/' + change.path, content: change.content, ...(change.deleteTree ? { deleteTree: true as const } : {}) })
     const tracked = this.dependencies.get(snapshot)
-    const dependencies: GitReadDependencies | undefined = tracked
-      ? { files: [...new Set([...tracked.files, ...captured.map(change => change.path)])].sort(), lists: structuredClone(tracked.lists) } : undefined
+    let dependencies: GitReadDependencies | undefined
+    if (tracked) {
+      const files = new Set(tracked.files)
+      for (const change of captured) files.add(change.path)
+      dependencies = { files: [...files].sort(), lists: structuredClone(tracked.lists) }
+    }
     let settledHead = record.resolution?.status === 'conflict' ? record.resolution.head : undefined
     if (settledHead !== undefined) {
       // A settled rejection is not dispatched again. Validate its immutable

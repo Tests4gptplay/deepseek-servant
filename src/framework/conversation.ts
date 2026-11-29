@@ -521,14 +521,15 @@ export class FrameworkConversation {
       await this.attachments.validateReferences(snapshot, message.attachments)
       const date = new Date(message.createdAt).toISOString().slice(0, 10)
       const textPath = 'conversations/local/' + key + '/' + segment(message.participantId) + '/' + date + '/message-' + identity + '.txt'
-      const original: ConversationEntry = { ...fields, collaborationId: this.scope.collaborationId, textPath, textHash: hash(text) }
+      const originalTextHash = hash(text)
+      const original: ConversationEntry = { ...fields, collaborationId: this.scope.collaborationId, textPath, textHash: originalTextHash }
       const createdEntry = await files.createIfAbsent(path, json(original))
       // This call already owns the bytes of a confirmed new file. Only an
       // existing identity needs read-back to reconcile an earlier attempt.
       const entry = createdEntry ? original : await this.headerAt(snapshot, { id: message.id, path })
       if (!createdEntry) {
         const { collaborationId: _scope, textPath: _path, textHash, ...stored } = entry
-        if (textHash !== hash(text) || !sameMessageContent({ ...stored, text }, { ...fields, text }, generated))
+        if (textHash !== originalTextHash || !sameMessageContent({ ...stored, text }, { ...fields, text }, generated))
           throw new ConversationRecordError(path, 'identity', 'Message identity already has different content.')
       }
       const createdBody = await files.createIfAbsent(entry.textPath, text)
@@ -652,10 +653,11 @@ export class FrameworkConversation {
     await this.prepare()
     if (!query.trim() || !Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(limit) || limit < 1)
       return Promise.reject(new Error('Enter a search phrase and valid page size.'))
+    const lowerQuery = query.toLocaleLowerCase()
     if (this.git) return withSnapshot(this.files, async snapshot => {
       const rows=await this.git!.all(snapshot),matches:Array<{message:Omit<ConversationMessage,'text'>&{ref:string};excerpt:string}>=[]
       let next=cursor
-      for(;next<rows.length&&matches.length<limit;next++){const {text,...header}=rows[next]!,found=text.toLocaleLowerCase().indexOf(query.toLocaleLowerCase());if(found>=0)matches.push({message:{...header,ref:header.id},excerpt:text.slice(Math.max(0,found-100),found+query.length+160)})}
+      for(;next<rows.length&&matches.length<limit;next++){const {text,...header}=rows[next]!,found=text.toLocaleLowerCase().indexOf(lowerQuery);if(found>=0)matches.push({message:{...header,ref:header.id},excerpt:text.slice(Math.max(0,found-100),found+query.length+160)})}
       return {matches,revision:snapshot.revision,...next<rows.length?{nextCursor:next}:{}}
     })
     return withSnapshot(this.files, async snapshot => {
@@ -664,7 +666,7 @@ export class FrameworkConversation {
       let next = cursor
       for (; next < entries.length && matches.length < limit; next++) {
         const { text, ...header } = await this.readAt(snapshot, entries[next]!)
-        const found = text.toLocaleLowerCase().indexOf(query.toLocaleLowerCase())
+        const found = text.toLocaleLowerCase().indexOf(lowerQuery)
         if (found >= 0) matches.push({ message: { ...header, ref: header.id }, excerpt: text.slice(Math.max(0, found - 100), found + query.length + 160) })
       }
       return { matches, revision: snapshot.revision, ...(next < entries.length ? { nextCursor: next } : {}) }

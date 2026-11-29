@@ -71,6 +71,12 @@ import {
 } from './recovery.js'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
+function lastTurnBoundary(events: readonly SessionEvent[]): SessionEvent | undefined {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index]
+    if (event.type === 'turn/start' || event.type === 'turn/end') return event
+  }
+}
 // AgentLoop emits runtime-context user messages even when the SessionEvent
 // source union was loaded without AgentLoop's separate type augmentation.
 const nativeSourceKind = (source: { kind: string } | undefined): string | undefined => source?.kind
@@ -1036,8 +1042,9 @@ export class FrameworkRoleRuntime {
           // retaining local differences only where authority did not change.
           const merged: RoleRecord = { ...saved }
           if (same(previousBase)) for (const field of new Set([...Object.keys(live), ...Object.keys(previousBase)]) as Set<keyof RoleRecord>) {
-            if (field === 'gitSettledWakeId' || JSON.stringify(live[field]) === JSON.stringify(previousBase[field])
-              || JSON.stringify(saved[field]) !== JSON.stringify(previousBase[field])) continue
+            if (field === 'gitSettledWakeId') continue
+            const liveValue = JSON.stringify(live[field]), previousValue = JSON.stringify(previousBase[field])
+            if (liveValue === previousValue || JSON.stringify(saved[field]) !== previousValue) continue
             if (Object.hasOwn(live, field)) Object.assign(merged, { [field]: live[field] })
             else delete merged[field]
           }
@@ -1074,8 +1081,9 @@ export class FrameworkRoleRuntime {
           if ((current.stopped || current.stopIntent?.phase === 'disposed') && evidence.phase === 'stopping')
             throw new Error('A settled stop cannot regress to stopping.')
           const resolvesUnknown = evidence.phase === 'disposed' && evidence.jobs.length === 0 && current.stopIntent?.phase !== 'disposed'
-          if (JSON.stringify(current.stopIntent) === JSON.stringify(evidence)) return { target, write: false, value: current, result: { saved: current, retired: target === retiredKey } }
-          if (JSON.stringify(current.stopIntent) !== JSON.stringify(evidence) && JSON.stringify(current.stopIntent) !== JSON.stringify(base?.stopIntent))
+          const currentStopIntent = JSON.stringify(current.stopIntent), evidenceStopIntent = JSON.stringify(evidence)
+          if (currentStopIntent === evidenceStopIntent) return { target, write: false, value: current, result: { saved: current, retired: target === retiredKey } }
+          if (currentStopIntent !== JSON.stringify(base?.stopIntent))
             throw new Error('Stop evidence changed concurrently; reconcile its original producer.')
           const updated = ({ ...current, stopIntent: evidence, ...(resolvesUnknown ? { stopUnknown: undefined } : {}) })
           return { target, write: true, value: updated, result: { saved: updated, retired: target === retiredKey } }
@@ -1212,8 +1220,8 @@ export class FrameworkRoleRuntime {
         const accepted = await authority.updateWithReads<RoleRecord, boolean>(rolePath, closeWake ? [closeWake.key] : [], async (current, reads, snapshot) => {
           closedWake = undefined
           if (await this.taskRuntimeReleased(record.identity, snapshot)) return { write: false, result: false }
-          const same = JSON.stringify(current) === JSON.stringify(record)
-          if (!same && JSON.stringify(current) !== JSON.stringify(base)) throw new Error('Role authority changed since this operation observed it; re-evaluate the owned execution.')
+          const currentValue = JSON.stringify(current), same = currentValue === JSON.stringify(record)
+          if (!same && currentValue !== JSON.stringify(base)) throw new Error('Role authority changed since this operation observed it; re-evaluate the owned execution.')
           const changes: FileChange[] = []
           const wake = closeWake ? reads.get(closeWake.key) as WakeRecord | undefined : undefined
           if (closeWake && wake?.request.id === closeWake.requestId) {
@@ -1557,7 +1565,8 @@ export class FrameworkRoleRuntime {
     return occupied.size
   }
   async foregroundProcessing(): Promise<{ executionId: string; turnId: string; startedAt?: number } | undefined> {
-    const record = [...this.roleRecords.values()].find(row => row.identity.role === 'Foreground')
+    let record: RoleRecord | undefined
+    for (const candidate of this.roleRecords.values()) if (candidate.identity.role === 'Foreground') { record = candidate; break }
     if (this.closed || !record || record.released || record.stopped) return;
     const owned = this.native.get(record.identity.workId, record.identity.executionId);
     if (!owned || owned !== this.native.get(record.identity.workId) || owned.sessionId !== record.sessionId || String(owned.actualAgent.session.id) !== record.sessionId || owned.actualAgent.status !== "running") return;
@@ -1569,7 +1578,8 @@ export class FrameworkRoleRuntime {
     };
   }
   foregroundProcessGroups(): readonly DshForegroundProcessGroup[] {
-    const record = [...this.roleRecords.values()].find((row) => row.identity.role === "Foreground");
+    let record: RoleRecord | undefined
+    for (const candidate of this.roleRecords.values()) if (candidate.identity.role === 'Foreground') { record = candidate; break }
     if (this.closed || !record || record.released || record.stopped) return [];
     const owned = this.native.get(record.identity.workId, record.identity.executionId);
     if (!owned || owned !== this.native.get(record.identity.workId) || owned.sessionId !== record.sessionId || String(owned.actualAgent.session.id) !== record.sessionId) return [];
@@ -1629,20 +1639,27 @@ export class FrameworkRoleRuntime {
     }
   }
   executionViews(taskId?: string, lifecycleId?: string): Array<{ workId: string; executionId: string; sessionId: string; role: RecoveryRole; state: string; member?: string; workerId?: string; detail?: string }> {
-    return [...this.roleRecords.values()].filter((record) => (!taskId || record.identity.taskId === taskId || record.lastWake?.taskId === taskId) && (lifecycleId === void 0 || taskLifecycle(record.identity.taskId ? record.identity : record.lastWake ?? {}) === lifecycleId)).map(record => ({
-      workId: record.identity.workId, executionId: record.identity.executionId, sessionId: record.sessionId, role: record.identity.role,
-      state: record.stopUnknown ? 'unconfirmed' : record.stopped ? 'stopped' : this.active(record) ? 'running' : 'idle',
-      member: record.identity.member, workerId: record.identity.workerId, detail: record.stopUnknown?.reason
-    }));
+    const views: Array<{ workId: string; executionId: string; sessionId: string; role: RecoveryRole; state: string; member?: string; workerId?: string; detail?: string }> = []
+    for (const record of this.roleRecords.values()) {
+      if (!(!taskId || record.identity.taskId === taskId || record.lastWake?.taskId === taskId)
+        || lifecycleId !== void 0 && taskLifecycle(record.identity.taskId ? record.identity : record.lastWake ?? {}) !== lifecycleId) continue
+      views.push({
+        workId: record.identity.workId, executionId: record.identity.executionId, sessionId: record.sessionId, role: record.identity.role,
+        state: record.stopUnknown ? 'unconfirmed' : record.stopped ? 'stopped' : this.active(record) ? 'running' : 'idle',
+        member: record.identity.member, workerId: record.identity.workerId, detail: record.stopUnknown?.reason
+      })
+    }
+    return views
   }
   executing(role: RecoveryRole, taskId?: string, workerId?: string, directId?: string): boolean {
     if (directId !== undefined) {
       const record = this.roleRecords.get(this.roleKey(role, undefined, workerId, directId))
       return !!record && this.active(record)
     }
-    return [...this.roleRecords.values()].some(record => record.identity.role === role
+    for (const record of this.roleRecords.values()) if (record.identity.role === role
       && (taskId === undefined || record.identity.taskId === taskId)
-      && (workerId === undefined || record.identity.workerId === workerId) && this.active(record))
+      && (workerId === undefined || record.identity.workerId === workerId) && this.active(record)) return true
+    return false
   }
   private organizerWakeWrites = new Map<string, Promise<boolean>>()
   private helperWakeWrites = new Map<string, Promise<boolean>>()
@@ -5077,7 +5094,7 @@ executionId: binding.executionId, run: persistContext,
     const actual = owned.actualAgent, events = actual.session.snapshotEvents()
     if ((record.identity.role === 'Foreground' || !!record.identity.taskId && (record.identity.role === 'Planner' || record.identity.role === 'Worker' || record.identity.role === 'Recorder'))
       && this.ctx.get('sessionProjections')?.snapshot(actual.session, ['userQuestions']).values.userQuestions?.active.length) return
-    const boundary = [...events].reverse().find(event => event.type === 'turn/start' || event.type === 'turn/end')
+    const boundary = lastTurnBoundary(events)
     if (boundary?.type !== 'turn/end' || boundary.data.reason.kind !== 'completed'
       || actual.inbox.nextTurn.length || actual.inbox.nextStep.length) {
       return;
@@ -5135,7 +5152,7 @@ executionId: binding.executionId, run: persistContext,
       || inspected.unresolvedToolCallIds.length || inspected.unansweredQuestionCallIds?.length
       || inspected.queuedInbox.nextTurn.length || inspected.queuedInbox.nextStep.length) return
     const events = await sessions.events(sessionId)
-    const boundary = [...events].reverse().find(event => event.type === 'turn/start' || event.type === 'turn/end')
+    const boundary = lastTurnBoundary(events)
     if (boundary?.type !== 'turn/end' || boundary.data.reason.kind !== 'completed' || boundary.data.turn !== inspected.lastTurn.turn
       || deriveNativeInputs(events, undefined, false).get(delivery.messageId)?.state !== 'consumed') return
     const round = { target: identity, sessionId, wakeId: delivery.request.id, turn: boundary.data.turn, endSequence: boundary.seq }
@@ -5171,7 +5188,7 @@ executionId: binding.executionId, run: persistContext,
     })) return
     const latest = this.roleRecords.get(workId)
     const live = this.ctx.sessions.get(SessionId(sessionId))
-    const liveBoundary = live && [...live.snapshotEvents()].reverse().find(event => event.type === 'turn/start' || event.type === 'turn/end')
+    const liveBoundary = live && lastTurnBoundary(live.snapshotEvents())
     if (this.closed || latest !== record || this.active(record) || live && liveBoundary?.seq !== boundary.seq) return
     return round
   }
@@ -5392,7 +5409,7 @@ executionId: binding.executionId, run: persistContext,
     if (record.identity.role !== 'Helper' || !record.delivery?.confirmed) return
     const request = record.delivery.request, currentOwner = this.roleRecords.get(record.identity.workId)
     if (currentOwner?.identity.executionId !== record.identity.executionId || currentOwner.sessionId !== record.sessionId) return
-    const boundary = [...events].reverse().find(event => event.type === 'turn/start' || event.type === 'turn/end')
+    const boundary = lastTurnBoundary(events)
     if (boundary?.type !== 'turn/end' || boundary.data.reason.kind !== 'completed'
       || deriveNativeInputs(events, undefined, false).get(record.delivery.messageId)?.state !== 'consumed') return
     const inputs = new Map([request, ...this.helperInputsFromEvents(events).filter(input => {
@@ -7321,7 +7338,19 @@ executionId: binding.executionId, run: persistContext,
         const unresolved: Array<{ identity: WorkIdentity; sessionId: string; reason: string; jobs: string[] }> = []
         phase = 'continuations'
         let targetFailed = false
-        for (const target of row.value.targets) {
+        const restoreTargets = row.value.targets
+        const targetsByOwner = new Map<string, Map<string, typeof restoreTargets[number]>>()
+        for (const target of restoreTargets) {
+          if (typeof target.identity.executionId !== 'string' || typeof target.sessionId !== 'string') continue
+          let sessions = targetsByOwner.get(target.identity.executionId)
+          if (!sessions) targetsByOwner.set(target.identity.executionId, sessions = new Map())
+          if (!sessions.has(target.sessionId)) sessions.set(target.sessionId, target)
+        }
+        const restoredTarget = (saved: typeof restoreTargets[number]) =>
+          typeof saved.identity.executionId === 'string' && typeof saved.sessionId === 'string'
+            ? targetsByOwner.get(saved.identity.executionId)?.get(saved.sessionId)
+            : restoreTargets.find(value => value.identity.executionId === saved.identity.executionId && value.sessionId === saved.sessionId)
+        for (const target of restoreTargets) {
           if (this.closed) return
           if (target.complete) continue
           activeTarget = target.identity.executionId
@@ -7342,7 +7371,7 @@ executionId: binding.executionId, run: persistContext,
                 target.complete = true
                 await this.updateSafetyRestoreRow<HostRestore>(row.key, commandId, (current) => ({
                   ...current,
-                  targets: (current.targets ?? row.value.targets)!.map((saved) => saved.complete ? saved : row.value.targets!.find(value => value.identity.executionId === saved.identity.executionId && value.sessionId === saved.sessionId) ?? saved)
+                  targets: (current.targets ?? restoreTargets).map((saved) => saved.complete ? saved : restoredTarget(saved) ?? saved)
                 }));
                 return;
               }
@@ -7367,7 +7396,7 @@ executionId: binding.executionId, run: persistContext,
               target.complete = true
               await this.updateSafetyRestoreRow<HostRestore>(row.key, commandId, (current) => ({
                 ...current,
-                targets: (current.targets ?? row.value.targets)!.map((saved) => saved.complete ? saved : row.value.targets!.find(value => value.identity.executionId === saved.identity.executionId && value.sessionId === saved.sessionId) ?? saved)
+                targets: (current.targets ?? restoreTargets).map((saved) => saved.complete ? saved : restoredTarget(saved) ?? saved)
               }));
             });
             if (this.closed) return
@@ -7772,7 +7801,11 @@ executionId: binding.executionId, run: persistContext,
         const cachePath = paths.cache(taskId), cache = await readJson<{ version: number; links: Array<{ kind: string; path: string }> }>(this.files, snapshot, cachePath);
         if (cache && (cache.version !== 1 || !Array.isArray(cache.links))) throw new Error("Existing Recorder Cache is malformed; preserve it for diagnosis.");
         const links = [...cache?.links ?? []];
-        for (const path of [sourcePath, paths.task(taskId), ...selectedRecords]) if (!links.some((link) => link.path === path)) links.push({ kind: "file", path: path });
+        const linkedPaths = new Set(links.map(link => link.path))
+        for (const path of [sourcePath, paths.task(taskId), ...selectedRecords]) if (!linkedPaths.has(path)) {
+          links.push({ kind: "file", path })
+          linkedPaths.add(path)
+        }
         changes.push({ path: cachePath, content: encodeJson({ ...cache, version: 1, links }) });
         if (this.files instanceof PhysicalLocalFiles) physicalPlan = {
           task: metadata, source: { path: sourcePath, text: source },

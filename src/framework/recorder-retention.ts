@@ -260,8 +260,10 @@ export async function prepareRecorderRetention(files: FilesStore, snapshot: File
           const sourceHash = verified[oldPath], targetHash = verified[newPath]
           if (sourceHash === undefined && targetHash === undefined) continue
           const bytes = await read(newPath)
-          if (bytes === undefined || sourceHash !== undefined && sourceHash !== hash(bytes)
-            || targetHash !== undefined && targetHash !== hash(bytes))
+          if (bytes === undefined) throw new Error('Ancestor retained reference verification conflicts: ' + newPath)
+          const actualHash = hash(bytes)
+          if (sourceHash !== undefined && sourceHash !== actualHash
+            || targetHash !== undefined && targetHash !== actualHash)
             throw new Error('Ancestor retained reference verification conflicts: ' + newPath)
           if (sourceHash !== undefined) { verified[newPath] = sourceHash; delete verified[oldPath] }
         }

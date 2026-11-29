@@ -556,14 +556,18 @@ export class FrameworkClientController {
     if (!owner.current()) return
     const current = this.current.value!, scope = page.storageScope ?? owner.storageScope
     if (current.storageScope !== undefined && scope !== current.storageScope) return
-    if (!Array.isArray(page.order) || page.messages.some(message => !page.order.includes(message.id))) throw new Error('Conversation read is missing its authoritative index.')
+    if (!Array.isArray(page.order)) throw new Error('Conversation read is missing its authoritative index.')
+    const pageOrder = new Set(page.order)
+    if (page.messages.some(message => !pageOrder.has(message.id))) throw new Error('Conversation read is missing its authoritative index.')
     let local: typeof this.localMessageAuthority
     if (owner.mode === 'local') {
+      let localOrder: Set<string> | undefined
       local = this.localMessageAuthority?.key === owner.key ? this.localMessageAuthority : undefined
       if (!local || sequence >= local.sequence) {
         local = this.localMessageAuthority = { key: owner.key, sequence, order: [...page.order], originals: new Map(local?.originals), missing: new Map(local?.missing), latest: local?.latest }
-        for (const id of local.originals.keys()) if (!local.order.includes(id)) local.originals.delete(id)
-        for (const id of local.missing.keys()) if (!local.order.includes(id)) local.missing.delete(id)
+        localOrder = new Set(local.order)
+        for (const id of local.originals.keys()) if (!localOrder.has(id)) local.originals.delete(id)
+        for (const id of local.missing.keys()) if (!localOrder.has(id)) local.missing.delete(id)
         for (const missing of page.missingBodies ?? []) { local.originals.delete(missing.id); local.missing.set(missing.id, missing) }
         for (const message of page.messages) { local.originals.set(message.id, structuredClone(message)); local.missing.delete(message.id) }
       }
@@ -573,8 +577,9 @@ export class FrameworkClientController {
       // A manual Latest selection may use an even later latest page already
       // received while a historical window was selected. No extra read is needed.
       if (stale && intent === 'latest' && local.latest && local.latest.sequence > sequence) page = local.latest.page
-      for (const message of page.messages) if (local.order.includes(message.id) && !local.originals.has(message.id) && !local.missing.has(message.id)) local.originals.set(message.id, structuredClone(message))
-      for (const missing of page.missingBodies ?? []) if (local.order.includes(missing.id) && !local.originals.has(missing.id) && !local.missing.has(missing.id)) local.missing.set(missing.id, missing)
+      localOrder ??= new Set(local.order)
+      for (const message of page.messages) if (localOrder.has(message.id) && !local.originals.has(message.id) && !local.missing.has(message.id)) local.originals.set(message.id, structuredClone(message))
+      for (const missing of page.missingBodies ?? []) if (localOrder.has(missing.id) && !local.originals.has(missing.id) && !local.missing.has(missing.id)) local.missing.set(missing.id, missing)
       if (stale) {
         // A newer real read may have found the body missing or replaced. The
         // existing request authority owns both observations until old reads end.
@@ -591,12 +596,13 @@ export class FrameworkClientController {
     const liveOrder = intent === 'older' && page.day !== undefined
       ? historyOrders?.get(page.day) ?? (this.liveMessageView?.key === owner.key && this.liveMessageView.day === page.day ? this.liveMessageView.order : undefined) : undefined
     const order = local?.order ?? liveOrder ?? page.order
+    const orderIds = order === page.order ? pageOrder : new Set(order)
     const keep = intent === 'append' || intent === 'live-tail' || intent === 'older' || (intent === 'latest' && (current.historyWindow || this.expandedHistory.has(frameworkScopeKey(current.activeMode, current.collaborationId, current.storageScope))))
     const rows = new Map((keep ? current.messages : []).map(message => [message.id, message]))
     if (!(current.historyWindow && (intent === 'latest' || intent === 'append'))) for (const message of page.messages) {
-      if (liveOrder && (!order.includes(message.id) || rows.has(message.id))) continue
+      if (liveOrder && (!orderIds.has(message.id) || rows.has(message.id))) continue
       if (owner.mode === 'git' && page.day !== undefined) this.messageDays.set(message, page.day)
-      if (local && !order.includes(message.id)) continue
+      if (local && !orderIds.has(message.id)) continue
       rows.set(message.id, local?.originals.get(message.id) ?? message)
     }
     for (const missing of page.missingBodies ?? []) rows.delete(missing.id)
@@ -627,7 +633,7 @@ export class FrameworkClientController {
         processes.set(group.id, newerLocalProcesses?.get(group.id) ?? (local && sequence < local.sequence ? processes.get(group.id) ?? group : group))
       }
     }
-    const retainedCursor = (cursor?: string) => owner.mode === 'git' ? cursor : cursor && order.includes(cursor) ? cursor : undefined
+    const retainedCursor = (cursor?: string) => owner.mode === 'git' ? cursor : cursor && orderIds.has(cursor) ? cursor : undefined
     const beforeDay = current.pageBefore && /^day:(\d{4}-\d{2}-\d{2}):/.exec(current.pageBefore)?.[1]
     const cursors = intent === 'live-tail' ? { pageBefore: page.messages.length && (!current.pageBefore || beforeDay && page.day && beforeDay > page.day)
       ? page.moreBefore : current.pageBefore, pageAfter: current.pageAfter } : intent === 'append' ? { pageBefore: owner.mode === 'git' && !current.messages.length && !current.historyWindow

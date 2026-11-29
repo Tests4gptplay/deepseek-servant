@@ -34,7 +34,7 @@ class ResidentHelper {
   private pending = new Map<number, Pending>()
   private counter = 0
   private failure?: GitBackendError
-  private incoming = Buffer.alloc(0)
+  private incoming: Buffer<ArrayBufferLike> = Buffer.alloc(0)
   private outbound: Packet[] = []
   private pumping = false
   private handles = 0
@@ -116,7 +116,7 @@ class ResidentHelper {
   }
   private receive(chunk: Buffer): void {
     if (this.failure) return
-    this.incoming = Buffer.concat([this.incoming, chunk])
+    this.incoming = this.incoming.length ? Buffer.concat([this.incoming, chunk]) : chunk
     try {
       while (this.incoming.length >= HEADER_BYTES) {
         const kind = this.incoming[0]!, identity = this.incoming.readBigUInt64BE(1), size = this.incoming.readUInt32BE(9)
@@ -132,7 +132,8 @@ class ResidentHelper {
         } else if (kind === JSON_PART || kind === JSON_END) {
           pending.json.push(Buffer.from(body))
           if (kind !== JSON_END) continue
-          const response = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(pending.json)))
+          const json = pending.json.length === 1 ? pending.json[0]! : Buffer.concat(pending.json)
+          const response = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(json))
           pending.json = []
           if (response.bytes !== undefined) {
             if (!Number.isSafeInteger(response.bytes) || response.bytes < 0 || pending.body) throw new Error('Invalid byte result')

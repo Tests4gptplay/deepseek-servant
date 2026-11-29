@@ -570,11 +570,13 @@ export class FrameworkHostLoop {
     }
     const foregroundUnrouted = global.filter(entry => entry.path.startsWith('state/Foreground_'))
     let foregroundSources: FileEntry[] | undefined
+    let foregroundSourcePaths: Set<string> | undefined
     if (this.identity.primary) enqueue('Foreground', async () => {
       // An older physical input may require its own conversation index. Keep
       // that read within Foreground's existing independent signal lane: it
       // cannot hold Helper, Task or Direct dispatch from this STATE round.
       foregroundSources = await (this.actions.routeForegroundSignals?.(foregroundUnrouted) ?? foregroundUnrouted)
+      foregroundSourcePaths = new Set(foregroundSources.map(entry => entry.path))
       return false
     })
     if (this.identity.primary && this.actions.executing('Foreground')) {
@@ -591,7 +593,7 @@ export class FrameworkHostLoop {
       const taskId = parseForegroundTaskSignal(source.path)
       if (!taskId) continue
       enqueue('Foreground', async () => {
-        if (!foregroundSources?.some(entry => entry.path === source.path)) return false
+        if (!foregroundSourcePaths?.has(source.path)) return false
         try { return await this.wake('Foreground', snapshot, [source], taskId, undefined, completionLocations(taskId)) }
         catch (error) { this.actions.error(error); return false }
       })
@@ -1003,11 +1005,23 @@ export class FrameworkHostLoop {
           if (enqueue) { enqueue(role, workerId, action); return false }
           return deferAdmission(await action(), ready)
         }
-        if (task.route === 'P') scheduled = await dispatch('Planner', signals.filter(entry => entry.path.split('/').at(-1)!.startsWith('Planner_'))) || scheduled
-        for (const source of task.route === 'P' ? signals.filter(entry => entry.path.split('/').at(-1)!.startsWith('Worker_')) : []) {
-          const child = signalWorkerId(source.path.split('/').at(-1)!)
-          if (!child) continue
-          scheduled = await dispatch('Worker', [source], child) || scheduled
+        if (task.route === 'P') {
+          const plannerSignals: FileEntry[] = []
+          for (const source of signals) {
+            const name = source.path.split('/').at(-1)!
+            if (name.startsWith('Planner_')) plannerSignals.push(source)
+          }
+          scheduled = await dispatch('Planner', plannerSignals) || scheduled
+          const workerSignals: Array<{ source: FileEntry; name: string }> = []
+          for (const source of signals) {
+            const name = source.path.split('/').at(-1)!
+            if (name.startsWith('Worker_')) workerSignals.push({ source, name })
+          }
+          for (const { source, name } of workerSignals) {
+            const child = signalWorkerId(name)
+            if (!child) continue
+            scheduled = await dispatch('Worker', [source], child) || scheduled
+          }
         }
         if (task.owner === this.identity.member && task.route === 'O') {
           const context = (task: TaskMetadata) => ({
@@ -1061,8 +1075,9 @@ export class FrameworkHostLoop {
         // The original Host fact is saved only after directory and metadata
         // removal. Resource retirement cannot erase unfinished deletion work.
         completion.released = true
+        const familyKeys = new Set(cleanup.family.map(taskLifecycleKey))
         for (const [initialKey, value] of Object.entries(this.record.initial))
-          if (cleanup.family.some(member => taskLifecycleKey(member) === taskLifecycleKey(value))) delete this.record.initial[initialKey]
+          if (familyKeys.has(taskLifecycleKey(value))) delete this.record.initial[initialKey]
         try { await this.save() } catch (error) { delete completion.released; throw error }
       }
       await this.finishPhysicalRelease(key, cleanup)

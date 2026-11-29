@@ -155,8 +155,13 @@ export class FrameworkService implements Omit<FrameworkClientApi, 'subscribeChan
     private refreshErrors(mode: FrameworkMode): void {
         const messages = this.reportedErrors.get(mode);
         if (messages?.size) {
-            this.errors.set(mode, [...new Set([...messages.values()].map(record => record.message))].join('\n'));
-            const text = [...new Set([...messages.values()].filter(record => !record.safety).map(record => record.message))].join('\n');
+            const all = new Set<string>(), user = new Set<string>();
+            for (const record of messages.values()) {
+                all.add(record.message);
+                if (!record.safety) user.add(record.message);
+            }
+            this.errors.set(mode, [...all].join('\n'));
+            const text = [...user].join('\n');
             if (text) this.userErrors.set(mode, text); else this.userErrors.delete(mode);
         } else { this.errors.delete(mode); this.userErrors.delete(mode); this.reportedErrors.delete(mode); }
     }
@@ -740,11 +745,13 @@ export class FrameworkService implements Omit<FrameworkClientApi, 'subscribeChan
             access.taskIndex ??= new FrameworkTaskIndex(access.connection.files, error => this.report(mode, error));
             const taskEntries = await access.connection.files.listDirectory(snapshot, 'tasks/');
             const tasks = await access.taskIndex.list(snapshot, taskEntries, signal);
+            const taskIds = new Set(tasks.map(task => task.taskId));
             for (const task of tasks) { archiveTasks.set(taskArchiveReadPath(task), task); archiveTasks.set(paths.archive(task), task); }
             access.taskHistoryCache ??= new FrameworkTaskHistoryCache(access.connection.files);
             const history = await access.taskHistoryCache.list(snapshot, report, signal);
+            const historyIds = new Set(history.map(task => task.taskId));
             for (const task of history) {
-                if (tasks.some(current => current.taskId === task.taskId)) continue;
+                if (taskIds.has(task.taskId)) continue;
                 archiveTasks.set(paths.archive(task), task);
                 if (task.historyCleared) {
                     if (input.includeArchives && task.resultPaths?.length) base.archives.push({ path: task.resultPaths[0]!, title: task.sourcePath, taskId: task.taskId, files: task.resultPaths });
@@ -772,10 +779,10 @@ export class FrameworkService implements Omit<FrameworkClientApi, 'subscribeChan
                     }
                     const originalView = access.originalTasks.view(signal);
                     base.originalTaskRead = originalView.status;
-                    pendingOriginalTasks = originalView.rows.filter(row => !history.some(task => task.taskId === row.task.taskId));
+                    pendingOriginalTasks = originalView.rows.filter(row => !historyIds.has(row.task.taskId));
                 } catch (error) { report(error); }
             }
-            const originalTasks = pendingOriginalTasks.filter(row => !tasks.some(task => task.taskId === row.task.taskId));
+            const originalTasks = pendingOriginalTasks.filter(row => !taskIds.has(row.task.taskId));
             const pendingOriginalIds = new Set(pendingOriginalTasks.map(row => row.task.taskId));
             const allVisibleTasks = [...tasks, ...originalTasks.map(row => row.task)];
             const controls = allVisibleTasks.length ? await this.controls(access).taskStates(allVisibleTasks, snapshot) : undefined;
@@ -846,18 +853,26 @@ export class FrameworkService implements Omit<FrameworkClientApi, 'subscribeChan
                 }
                 const clearedIds = new Set((manifest as (MigrationManifest & { clearedTasks?: Array<{ oldId: string }> }) | undefined)?.clearedTasks?.map(item => item.oldId) ?? []);
                 const exports = (access.legacyExports?.get(migration.id) ?? []).filter(item => !clearedIds.has(item.oldTaskId));
+                const exportIds = new Set(exports.map(item => item.oldTaskId));
                 const artifactReferences = (access.legacyArtifacts?.get(migration.id) ?? []).filter(item => !clearedIds.has(item.oldTaskId));
-                const artifactsFor = (oldTaskId: string) => artifactReferences.filter(item => item.oldTaskId === oldTaskId).map(item => ({
+                const artifactsByTask = new Map<string, typeof artifactReferences>();
+                for (const item of artifactReferences) {
+                    const own = artifactsByTask.get(item.oldTaskId) ?? [];
+                    own.push(item); artifactsByTask.set(item.oldTaskId, own);
+                }
+                const artifactsFor = (oldTaskId: string) => (artifactsByTask.get(oldTaskId) ?? []).map(item => ({
                     id: item.id, sourcePath: item.sourcePath, sha256: item.sha256, archivedPath: item.status === 'archived' ? item.archivedPath : undefined,
                     status: item.status, detail: this.surfaceFault(mode, 'legacy-artifact', item.detail, access.connection.scope, item.id) }));
-                for (const task of manifest?.tasks ?? []) {
+                const manifestTasks = manifest?.tasks ?? [];
+                const manifestTaskIds = Array.isArray(manifest?.tasks) ? new Set(manifest.tasks.map(task => task.oldId)) : undefined;
+                for (const task of manifestTasks) {
                     if (clearedIds.has(task.oldId)) continue;
                     const own = task.memberContinuations?.find(row => row.member === localMember);
                     const terminal = task.continuation === 'complete' || task.continuation === 'cancelled';
                     base.legacyTasks.push({ migrationId: migration.id, oldTaskId: task.oldId, taskId: task.taskId, continuation: terminal ? task.continuation : own?.continuation ?? task.continuation,
-                        recordPath: task.recordPath, recordsAvailable: exports.some(row => row.oldTaskId === task.oldId), artifacts: artifactsFor(task.oldId), issues: manifest?.issues?.map(issue => this.surfaceFault(mode, 'legacy-migration', issue, access.connection.scope, migration.id)!), waits: terminal ? [] : own?.waits?.map(wait => ({ ...wait, memberIdentity: own.identity })) });
+                        recordPath: task.recordPath, recordsAvailable: exportIds.has(task.oldId), artifacts: artifactsFor(task.oldId), issues: manifest?.issues?.map(issue => this.surfaceFault(mode, 'legacy-migration', issue, access.connection.scope, migration.id)!), waits: terminal ? [] : own?.waits?.map(wait => ({ ...wait, memberIdentity: own.identity })) });
                 }
-                for (const row of exports) if (!manifest?.tasks.some(task => task.oldId === row.oldTaskId))
+                for (const row of exports) if (!(manifestTaskIds ? manifestTaskIds.has(row.oldTaskId) : manifest?.tasks.some(task => task.oldId === row.oldTaskId)))
                     base.legacyTasks.push({ migrationId: migration.id, ...row, recordsAvailable: true, artifacts: artifactsFor(row.oldTaskId) });
                 if (input.includeArchives) for (const cleared of (manifest as (MigrationManifest & { clearedTasks?: Array<{ oldId: string; taskId: string; preservedArtifacts?: string[] }> }) | undefined)?.clearedTasks ?? []) {
                     const files = cleared.preservedArtifacts;
@@ -871,10 +886,11 @@ export class FrameworkService implements Omit<FrameworkClientApi, 'subscribeChan
             if (input.includeArchives) {
                 const entries = await access.connection.files.list(snapshot, 'archives/');
                 const archiveRecordPaths = entries.filter(entry => /^archives\/(?:[^/]+\/)+records\.md$/.test(entry.path));
+                const archiveRoots = [...archiveRecordPaths.map(item => item.path.slice(0, -'/records.md'.length)), ...archiveTasks.keys()];
                 for (const entry of archiveRecordPaths) {
                     const directory = entry.path.slice(0, -'/records.md'.length), folder = directory.slice('archives/'.length), prefix = directory + '/';
                     const task = archiveTasks.get(directory);
-                    const nestedRoots = [...archiveRecordPaths.map(item => item.path.slice(0, -'/records.md'.length)), ...archiveTasks.keys()].filter(root => root.startsWith(prefix));
+                    const nestedRoots = archiveRoots.filter(root => root.startsWith(prefix));
                     const taskId = task?.taskId; // An orphan's real path remains openable/exportable without inventing a Task identity.
                     const retention = await readJson<{ workspaceResults?: Array<PhysicalWorkspaceReference | string>; skillPublication?: unknown; missingReferences?: unknown }>(access.connection.files, snapshot, prefix + 'retention.json');
                     base.archives.push({ path: entry.path, title: task?.sourcePath.split('/').at(-1)?.replace(/_(?:P|O)\.md$/, '') ?? folder, ...(taskId ? { taskId } : {}),

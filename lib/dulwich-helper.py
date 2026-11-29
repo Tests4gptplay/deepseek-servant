@@ -344,7 +344,8 @@ class ObjectStreamReader(PackStreamReader):
                     decoded = decoder.decompress(compressed, CHUNK_BYTES)
                     length += len(decoded)
                     if length > size: raise ValueError('Git object exceeds its declared length')
-                    chunks.append(decoded)
+                    if decoded:
+                        chunks.append(decoded)
                     compressed = decoder.unconsumed_tail
                     if decoder.eof:
                         unused = decoder.unused_data
@@ -747,7 +748,12 @@ class Engine:
             tree = repo[oid(command['id'])]
             if not isinstance(tree, Tree):
                 raise BackendError('invalid', 'Git tree object type mismatch.')
-            return b''.join(('%06o %s %s\t' % (entry.mode, 'tree' if entry.mode == 0o040000 else 'commit' if entry.mode == 0o160000 else 'blob', entry.sha.decode())).encode() + entry.path + b'\0' for entry in tree.iteritems())
+            result = bytearray()
+            for entry in tree.iteritems():
+                result.extend(('%06o %s %s\t' % (entry.mode, 'tree' if entry.mode == 0o040000 else 'commit' if entry.mode == 0o160000 else 'blob', entry.sha.decode())).encode())
+                result.extend(entry.path)
+                result.append(0)
+            return bytes(result)
         if op == 'writeBlob':
             obj = Blob.from_raw_chunks(Blob.type_num, chunks, object_format=repo.object_store.object_format)
         elif op == 'writeTree':

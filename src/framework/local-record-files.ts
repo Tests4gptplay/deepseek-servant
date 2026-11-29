@@ -871,5 +871,7 @@ export class LocalRecordFiles {
   async listDirectory(prefix = '', select?: (path: string) => boolean): Promise<LocalRecordEntry[]> {
     return (await this.entries(prefix, false, undefined, select)).map(({ version: _observation, ...entry }) => entry)
   }
-  async listDirectoryNames(prefix = '', select?: (path: string) => boolean): Promise<string[]> { return (await this.listDirectory(prefix, select)).map(entry => entry.path) }
+  async listDirectoryNames(prefix = '', select?: (path: string) => boolean): Promise<string[]> {
+    return (await this.entries(prefix, false, undefined, select)).map(entry => entry.path)
+  }
 }
