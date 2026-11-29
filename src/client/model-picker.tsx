@@ -7,9 +7,14 @@ import type { ServantModels } from './models.ts'
 import css from './page.module.css'
 
 type Translate = PropsLocale<'dsh.servant'>['t']
-export function ModelPicker({ value, models, onChange, onRefresh, disabled, label, composer, followModel, autoHint, autoLabel, captionOverride, t }: {
+const limitedCaption = (caption: string, limit?: number) => {
+  if (!limit) return caption
+  const characters = [...caption]
+  return characters.length > limit ? characters.slice(0, limit).join('').trimEnd() + '…' : caption
+}
+export function ModelPicker({ value, models, onChange, onRefresh, disabled, label, composer, followModel, autoHint, autoLabel, captionMaxLength, captionOverride, t }: {
   value: ModelRoute; models: ServantModels; onChange(value: ModelRoute): void; onRefresh(): Promise<void>
-  disabled?: boolean; label: string; composer?: boolean; followModel?: ModelRoute; autoHint?: string; autoLabel?: string; captionOverride?: string; t: Translate
+  disabled?: boolean; label: string; composer?: boolean; followModel?: ModelRoute; autoHint?: string; autoLabel?: string; captionMaxLength?: number; captionOverride?: string; t: Translate
 }) {
   const [open, setOpen] = useState(false)
   const homePane = composer ? 'root' : 'model'
@@ -60,6 +65,7 @@ export function ModelPicker({ value, models, onChange, onRefresh, disabled, labe
   const effortName = selectedModel?.reasoning?.efforts.find(choice => choice.id === effort)?.name ?? effort
   const modelName = selectedModel?.name ?? effective?.model
   const caption = captionOverride ?? [auto ? (autoLabel ?? 'Auto') : undefined, modelName, effortName].filter(Boolean).join(' · ')
+  const triggerCaption = limitedCaption(auto && autoLabel ? autoLabel : caption, captionMaxLength)
   const routes = new Map<string, ModelRoute>()
   const items: MenuEntry[] = []
   if (pane === 'root') {
@@ -125,9 +131,9 @@ export function ModelPicker({ value, models, onChange, onRefresh, disabled, labe
   return <Menu open={open} portal autoFocus={!composer} className={css.menuAnchor} side={composer ? 'top' : 'bottom'} align={composer ? 'end' : 'start'}
     listClassName={`${css.modelMenu} ${composer ? css.composerModelMenu : ''}`} items={composer ? [] : items} selectedId={selectedId} onSelect={choose} onClose={() => setOpen(false)}
     anchor={<Button ref={trigger} type="button" variant={composer ? 'ghost' : 'outline'} size={composer ? 'sm' : undefined} disabled={disabled} aria-label={label}
-      aria-expanded={open} aria-haspopup="menu" title={auto ? [caption, resolvedAutoHint].filter(Boolean).join(' — ') : composer ? caption : selectedGroup?.name}
+      aria-expanded={open} aria-haspopup="menu" title={auto ? [triggerCaption, resolvedAutoHint].filter(Boolean).join(' — ') : composer ? caption : selectedGroup?.name}
       className={`${css.modelTrigger} ${composer ? css.composerModelTrigger : ''}`} onClick={() => { setPane(homePane); setQuery(''); setHighlighted(0); if (!open && models.status !== 'error') void onRefresh(); setOpen(!open) }}>
-      {composer && <IconDataOutlineRegular size={16} className={css.modelIcon} />}<span className={css.modelLabel}>{composer ? [auto ? (autoLabel ?? 'Auto') : undefined, modelName].filter(Boolean).join(' · ') || t('model.loading') : caption || t('model.loading')}</span>
+      {composer && <IconDataOutlineRegular size={16} className={css.modelIcon} />}<span className={css.modelLabel}>{composer ? [auto ? (autoLabel ?? 'Auto') : undefined, modelName].filter(Boolean).join(' · ') || t('model.loading') : triggerCaption || t('model.loading')}</span>
       {composer && effortName && <span className={css.modelEffort}>{effortName}</span>}<IconChevronDownOutlineRegular size={14} />
     </Button>}>
     {composer && <div ref={content} onKeyDownCapture={onKey}>

@@ -1649,8 +1649,12 @@
 .page_modelTrigger {
   gap: 6px;
   max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 .page_modelTrigger > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1818,6 +1822,12 @@
 .page_roleModelField .page_menuAnchor,
 .page_roleModelField .page_modelTrigger {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.page_roleModelField .page_modelLabel {
+  flex: 1 1 auto;
 }
 @media (max-width: 640px) {
   .page_roleModelHeader {

@@ -881,8 +881,12 @@
 .modelTrigger {
   gap: 6px;
   max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow: hidden;
 }
 .modelTrigger > span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1050,6 +1054,12 @@
 .roleModelField .menuAnchor,
 .roleModelField .modelTrigger {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.roleModelField .modelLabel {
+  flex: 1 1 auto;
 }
 @media (max-width: 640px) {
   .roleModelHeader { flex-direction: column; }
