@@ -95,8 +95,3 @@ export function conversationSnapshot(events: readonly SessionEvent[]): Foregroun
   }
   return { messages, turns, finished, ...(ended ? { ended } : {}) }
 }
-
-/** The conversation shows actual user inputs and the completed AI result only. */
-export function conversationMessages(events: readonly SessionEvent[]): ConversationMessage[] {
-  return conversationSnapshot(events).messages.filter(message => message.role !== 'system')
-}

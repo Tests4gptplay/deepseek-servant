@@ -1,25 +1,15 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { conversationMessages, conversationSnapshot } from './conversation.js'
+import { conversationSnapshot } from './conversation.js'
 import { SessionId, SessionLogOffset, deriveEventMessage, isAppendSurfaceEvent } from '@deepseek-ai/dsh-session'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import { SessionAlreadyOwnedError, SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
+import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { InboxState, TurnBoundaryProjection } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-session-projection'
 import type { UserQuestionProjectionView } from '@deepseek-ai/dsh-user-questions'
 import type {} from '@deepseek-ai/dsh-jobs'
-import type {} from '@deepseek-ai/dsh-workspace'
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
-import type { AssistantInputEvidence, ConversationMessage } from '../../contracts/assistant.ts'
+import type { AssistantInputEvidence } from '../../contracts/assistant.ts'
 
-export interface DshSessionCatalogEntry {
-  sessionId: string
-  createdAt: number
-  eventCount?: number
-  sizeBytes?: number
-  liveAgent: boolean
-  liveSession: boolean
-  archived: boolean
-}
 export interface DshSessionInspection {
   exists: boolean
   sessionId: string
@@ -134,71 +124,6 @@ export class DshSessionReader {
     } finally { await opened?.close() }
   }
 
-  /** Metadata only. Omitted selectors list Servant-namespaced sessions for retention accounting. */
-  async catalog(sessionIds?: readonly string[]): Promise<DshSessionCatalogEntry[]> {
-    const persistence = this.ctx.get('sessionPersistence')
-    if (persistence === undefined) throw new Error('Servant requires DSH Session persistence for catalog reads.')
-    const selected = sessionIds === undefined ? undefined : new Set(sessionIds)
-    const archived = new Set(this.ctx.get('workspaceRegistry')?.archivedSessionIds ?? [])
-    return (await persistence.list()).filter(item => selected === undefined ? item.header.id.startsWith('servant-') : selected.has(item.header.id))
-      .map(item => ({ sessionId: item.header.id, createdAt: item.header.createdAt,
-        ...(item.eventCount === undefined ? {} : { eventCount: item.eventCount }),
-        ...(item.sizeBytes === undefined ? {} : { sizeBytes: item.sizeBytes }),
-        liveAgent: this.ctx.agents.get(item.header.id) !== undefined,
-        liveSession: this.ctx.sessions.get(item.header.id) !== undefined, archived: archived.has(item.header.id) }))
-  }
-
-  /** Observe only real lifecycle changes of this exact unresolved native owner. */
-  watchOwnership(sessionId: string, listener: () => void): () => void {
-    const id = SessionId(sessionId)
-    const onAgent = this.ctx.on('agent/disposed', ({ agent }) => { if (agent.id === id) listener() })
-    const onSession = this.ctx.on('session/disposed', session => { if (session.id === id) listener() })
-    const onJob = this.ctx.jobs.events.subscribe({ owner: id }, event => {
-      if ((event.type === 'settled' || event.type === 'removed') && event.job.owner === id) listener()
-    })
-    return () => { onAgent(); onSession(); onJob() }
-  }
-
-  /** rc.2 supports archival, not erasing/truncating its append-only Session log. */
-  async probeOwnership(sessionId: string): Promise<'absent' | 'exclusive' | 'busy'> {
-    const id = SessionId(sessionId)
-    if (this.ctx.agents.get(id) !== undefined || this.ctx.sessions.get(id) !== undefined) return 'busy'
-    const persistence = this.ctx.get('sessionPersistence')
-    if (persistence === undefined) throw new Error('Servant requires DSH Session persistence for ownership probes.')
-    if (await persistence.stat(id) === undefined) return 'absent'
-    try {
-      const lease = await persistence.open(id, 'write')
-      try {
-        return this.ctx.agents.get(id) !== undefined || this.ctx.sessions.get(id) !== undefined ? 'busy' : 'exclusive'
-      } finally { await lease.close() }
-    } catch (error) {
-      if (error instanceof SessionAlreadyOwnedError) return 'busy'
-      if (error instanceof SessionPersistenceNotFoundError) return 'absent'
-      throw error
-    }
-  }
-
-  /** Archive only after taking native ownership; never erase append-only log bytes. */
-  async retire(sessionId: string): Promise<{ sessionId: string; status: 'absent' | 'archived'; logRetained: boolean; reclaimedBytes: 0 }> {
-    const id = SessionId(sessionId)
-    const assertCold = () => {
-      if (this.ctx.agents.get(id) !== undefined || this.ctx.sessions.get(id) !== undefined) throw new Error(`Cannot retire a live DSH Session: ${sessionId}`)
-    }
-    assertCold()
-    const persistence = this.ctx.get('sessionPersistence')
-    const workspaces = this.ctx.get('workspaceRegistry')
-    if (persistence === undefined || workspaces === undefined) throw new Error('Native DSH Session retirement requires persistence and the workspace registry.')
-    if (await persistence.stat(id) === undefined) return { sessionId, status: 'absent', logRetained: false, reclaimedBytes: 0 }
-    // Taking the native write lease excludes another process's active owner.
-    // Opening storage never creates an Agent and never consumes its queued inbox.
-    const lease = await persistence.open(id, 'write')
-    try {
-      assertCold()
-      await workspaces.archiveSession(id)
-      return { sessionId, status: 'archived', logRetained: true, reclaimedBytes: 0 }
-    } finally { await lease.close() }
-  }
-
   async capture(sessionId: string, persistedEvent?: (event: SessionEvent) => void) {
     const live = this.ctx.sessions.get(SessionId(sessionId))
     if (live) await this.ctx.sessions.flush(live)
@@ -209,10 +134,6 @@ export class DshSessionReader {
         && state.queuedInbox.nextStep.length === 0 && state.unresolvedToolCallIds.length === 0 && !state.unansweredQuestionCallIds?.length
     }
     return snapshot
-  }
-
-  async conversation(sessionId: string): Promise<ConversationMessage[]> {
-    return conversationMessages(await this.events(sessionId))
   }
 }
 
