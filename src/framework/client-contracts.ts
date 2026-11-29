@@ -27,6 +27,8 @@ export interface FrameworkExecutionStopSubmission {
 }
 export type FrameworkClientChange = { domain: 'task-state'; mode: FrameworkMode; collaborationId: string; storageScope: string; update: FrameworkTaskStateUpdate } | { domain: 'conversation'; mode: FrameworkMode } | { domain: 'safety'; mode: FrameworkMode; occurrence: number; owner: string }
 export type FrameworkClientRole = 'Foreground' | 'Organizer' | 'Planner' | 'Worker' | 'Recorder' | 'Helper'
+export type FrameworkBackgroundRole = Exclude<FrameworkClientRole, 'Foreground'>
+export const frameworkBackgroundRoles: readonly FrameworkBackgroundRole[] = ['Organizer', 'Planner', 'Worker', 'Recorder', 'Helper']
 export interface FrameworkClientModel { provider: string; model: string; reasoningEffort?: string }
 export interface FrameworkClientSettings {
   name: string
@@ -41,6 +43,7 @@ export interface FrameworkClientSettings {
   permissionPreset?: string
   foreground?: FrameworkClientModel
   background?: FrameworkClientModel
+  backgroundModels?: Partial<Record<FrameworkBackgroundRole, FrameworkClientModel>>
   showCornerCharacter?: boolean
   swapPageIllustrations?: boolean
 }

@@ -1005,6 +1005,56 @@
   margin: 0;
   line-height: 1.6;
 }
+.advancedModelActions {
+  display: flex;
+  justify-content: flex-end;
+}
+.roleModelPanel {
+  display: grid;
+  gap: 16px;
+  margin: -4px 0 20px;
+  padding: 16px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+}
+.roleModelHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.roleModelHeader p {
+  margin: 6px 0 0;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xs-13);
+  line-height: 1.6;
+}
+.roleModelHeader > button {
+  flex: none;
+}
+.roleModelGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px 24px;
+}
+.roleModelField {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  font: var(--dsw-font-xs-13);
+}
+.roleModelField > span {
+  font-weight: 500;
+}
+.roleModelField .menuAnchor,
+.roleModelField .modelTrigger {
+  width: 100%;
+}
+@media (max-width: 640px) {
+  .roleModelHeader { flex-direction: column; }
+  .roleModelGrid { grid-template-columns: minmax(0, 1fr); }
+}
 .settingsHint {
   margin: 0 0 16px;
   color: var(--dsw-alias-label-secondary);

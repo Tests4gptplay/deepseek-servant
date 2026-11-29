@@ -16,7 +16,7 @@ export class GitStartupUpgrade {
   private packageFacts?: GitUpgradePackageFacts
   private readonly agent: GitStartupUpgradeAgent
   constructor(private readonly ctx: Context, private readonly files: FilesStore, private readonly transactions: FrameworkTransactions,
-    private readonly config: { hostModuleURL?: string; cwd: string; presetId?: string; model?: DshModelRoute; changed?(): void },
+    private readonly config: { hostModuleURL?: string; cwd: string; presetId?: string; model?: DshModelRoute; fallbackModel?: DshModelRoute; changed?(): void },
     gateway?: Pick<DshAgentGateway, 'create'>) {
     this.agent = new GitStartupUpgradeAgent(ctx, files, transactions, { ...config, beforeWakeRetirement: () => this.retirePackageSignal() }, gateway)
   }

@@ -7,9 +7,9 @@ import type { ServantModels } from './models.ts'
 import css from './page.module.css'
 
 type Translate = PropsLocale<'dsh.servant'>['t']
-export function ModelPicker({ value, models, onChange, onRefresh, disabled, label, composer, followModel, autoHint, autoLabel, t }: {
+export function ModelPicker({ value, models, onChange, onRefresh, disabled, label, composer, followModel, autoHint, autoLabel, captionOverride, t }: {
   value: ModelRoute; models: ServantModels; onChange(value: ModelRoute): void; onRefresh(): Promise<void>
-  disabled?: boolean; label: string; composer?: boolean; followModel?: ModelRoute; autoHint?: string; autoLabel?: string; t: Translate
+  disabled?: boolean; label: string; composer?: boolean; followModel?: ModelRoute; autoHint?: string; autoLabel?: string; captionOverride?: string; t: Translate
 }) {
   const [open, setOpen] = useState(false)
   const homePane = composer ? 'root' : 'model'
@@ -59,7 +59,7 @@ export function ModelPicker({ value, models, onChange, onRefresh, disabled, labe
   const effort = effective?.reasoningEffort ?? selectedModel?.reasoning?.defaultEffort
   const effortName = selectedModel?.reasoning?.efforts.find(choice => choice.id === effort)?.name ?? effort
   const modelName = selectedModel?.name ?? effective?.model
-  const caption = [auto ? (autoLabel ?? 'Auto') : undefined, modelName, effortName].filter(Boolean).join(' · ')
+  const caption = captionOverride ?? [auto ? (autoLabel ?? 'Auto') : undefined, modelName, effortName].filter(Boolean).join(' · ')
   const routes = new Map<string, ModelRoute>()
   const items: MenuEntry[] = []
   if (pane === 'root') {

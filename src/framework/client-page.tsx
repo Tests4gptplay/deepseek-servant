@@ -19,7 +19,7 @@ import { KnowledgeRecordView } from './knowledge-records.js'
 import type { SkillMergeIssue } from './skill-merge.js'
 import { Fragment, useMemo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { Button, Input, Modal, Menu, SegmentedControl, StateDot, IconSettingsOutlineRegular, IconChevronDownOutlineRegular, IconPlusOutlineMedium, IconPaperclipOutlineRegular, IconSearchOutlineRegular, IconCloseOutlineRegular, Tooltip } from '@deepseek-ai/dsh-client-ui-primitives'
-import { FrameworkClientController, getFrameworkClientController, frameworkScopeKey, type FrameworkClientExecution, type FrameworkClientApi, type FrameworkClientSettings, type FrameworkClientModel, type FrameworkClientView, type FrameworkClientRole, type FrameworkLegacyTask, type FrameworkClientProcessGroup } from './client-contracts.js'
+import { FrameworkClientController, getFrameworkClientController, frameworkBackgroundRoles, frameworkScopeKey, type FrameworkBackgroundRole, type FrameworkClientExecution, type FrameworkClientApi, type FrameworkClientSettings, type FrameworkClientModel, type FrameworkClientView, type FrameworkClientRole, type FrameworkLegacyTask, type FrameworkClientProcessGroup } from './client-contracts.js'
 import css from '../client/page.module.css'
 
 declare const __SERVANT_ICON_DATA_URI__: string
@@ -39,7 +39,7 @@ export interface FrameworkPageProps {
   onPickDirectory?: (initialPath?: string) => Promise<string | null>
   onViewed?: (view: FrameworkClientView) => void
   onConversationVisible?: (visible: boolean) => void
-  modelControl?: (value: FrameworkClientModel | undefined, onChange: (value: FrameworkClientModel | undefined) => void, label: string, options?: { composer?: boolean; disabled?: boolean; autoLabel?: string; autoHint?: string; followModel?: FrameworkClientModel }) => ReactNode
+  modelControl?: (value: FrameworkClientModel | undefined, onChange: (value: FrameworkClientModel | undefined) => void, label: string, options?: { composer?: boolean; disabled?: boolean; autoLabel?: string; autoHint?: string; followModel?: FrameworkClientModel; captionOverride?: string }) => ReactNode
   presetControl?: (value: string | undefined, onChange: (value: string | undefined) => void) => ReactNode
 }
 const roles: FrameworkClientRole[] = ['Foreground', 'Organizer', 'Planner', 'Worker', 'Recorder', 'Helper']
@@ -686,6 +686,7 @@ function FrameworkSettingsForm(props: FrameworkPageProps & { afterSettings?: Rea
   const [picking, setPicking] = useState(false)
   const [error, setError] = useState('')
   const [saved, setSaved] = useState(false)
+  const [advancedModelsOpen, setAdvancedModelsOpen] = useState(false)
   const mode = view?.activeMode ?? 'local'
   const lastAttempt = useRef<{ fingerprint: string; commandId: string; pending: boolean; confirmed: boolean }>()
   const savedCurrent = saved && !!view && settingsFingerprint(settings) === settingsFingerprint(view.settings)
@@ -704,12 +705,30 @@ function FrameworkSettingsForm(props: FrameworkPageProps & { afterSettings?: Rea
       setDraftFields({ ...drafts.current }); setSaved(true)
     }, reason => { if (lastAttempt.current === attempt) setError(frameworkErrorText(reason)) }).finally(() => { attempt.pending = false })
   }
-  const edit = <K extends keyof FrameworkClientSettings>(key: K, value: FrameworkClientSettings[K], apply = false) => {
-    settingsRef.current = { ...settingsRef.current, [key]: value }
-    drafts.current = { ...drafts.current, [key]: value }
+  const editFields = (values: Partial<FrameworkClientSettings>, apply = false) => {
+    settingsRef.current = { ...settingsRef.current, ...values }
+    drafts.current = { ...drafts.current, ...values }
     setDraftFields({ ...drafts.current }); setSaved(false)
     if (apply) save()
   }
+  const edit = <K extends keyof FrameworkClientSettings>(key: K, value: FrameworkClientSettings[K], apply = false) => editFields({ [key]: value }, apply)
+  const editRoleModel = (role: FrameworkBackgroundRole, model: FrameworkClientModel | undefined) => {
+    const current = settingsRef.current
+    const backgroundModels = { ...current.backgroundModels }
+    if (current.backgroundModels === undefined && current.background)
+      for (const item of frameworkBackgroundRoles) backgroundModels[item] = current.background
+    if (model) backgroundModels[role] = model
+    else delete backgroundModels[role]
+    editFields({ background: undefined, backgroundModels: Object.keys(backgroundModels).length ? backgroundModels : undefined }, true)
+  }
+  const customModels = Object.keys(settings.backgroundModels ?? {}).length > 0
+  const roleLabel = (role: FrameworkBackgroundRole) => ({
+    Organizer: tr('Organizer · 组织与分派', 'Organizer · coordination'),
+    Planner: tr('Planner · 规划与验收', 'Planner · planning and review'),
+    Worker: tr('Worker · 任务执行', 'Worker · task execution'),
+    Recorder: tr('Recorder · 结果记录', 'Recorder · result recording'),
+    Helper: tr('Helper · 恢复协助', 'Helper · recovery assistance'),
+  })[role]
   return <><form className={css.settings} onSubmit={event => { event.preventDefault(); save() }}><div className={css.settingsColumn}>
     {([['name', tr('助理名称', 'Assistant name')], ['userName', tr('我的显示名称', 'My display name')]] as Array<[keyof FrameworkClientSettings, string]>).map(([key, label]) => <label className={css.field} key={key}><span>{label}</span><Input value={String(settings[key] ?? '')} onChange={event => edit(key, event.target.value)} onBlur={save} /></label>)}
     <div className={css.recordLocationRow}>
@@ -725,8 +744,12 @@ function FrameworkSettingsForm(props: FrameworkPageProps & { afterSettings?: Rea
     <label className={css.field}><span>{tr('每任务 Worker 席位', 'Worker seats per task')}</span><Input type="number" min={0} step={1} value={settings.workerSeats} onChange={event => edit('workerSeats', Number(event.target.value))} onBlur={save} /><small>{tr('Worker 席位为 0 代表关闭后台。', 'Set Worker seats to 0 to disable the background.')}</small></label>
     <div className={css.runtimeControls}>
       {props.presetControl && <div className={css.field}><span>{tr('工作模式', 'Working mode')}</span>{props.presetControl(settings.presetId, presetId => edit('presetId', presetId, true))}<p className={css.muted}>{tr('选择 Agent 的工具与工作方式', 'Choose the Agent tools and working style')}</p></div>}
-      {props.modelControl && <div className={css.field}><span>{tr('后台模型', 'Background model')}</span>{props.modelControl(settings.background, background => edit('background', background, true), tr('后台模型', 'Background model'), { followModel: settings.foreground, autoLabel: tr('跟随前台', 'Follow Foreground'), autoHint: '' })}</div>}
+      {props.modelControl && <div className={css.field}><span>{tr('后台模型', 'Background model')}</span>{props.modelControl(settings.background, background => editFields({ background, backgroundModels: undefined }, true), tr('后台模型', 'Background model'), { followModel: settings.foreground, autoLabel: tr('跟随前台', 'Follow Foreground'), autoHint: '', captionOverride: customModels ? tr('自定义', 'Custom') : undefined })}<div className={css.advancedModelActions}><Button type="button" variant="ghost" size="sm" aria-expanded={advancedModelsOpen} onClick={() => setAdvancedModelsOpen(open => !open)}>{tr('高级设置', 'Advanced settings')}</Button></div></div>}
     </div>
+    {props.modelControl && advancedModelsOpen && <section className={css.roleModelPanel} aria-label={tr('后台角色模型', 'Background role models')}>
+      <div className={css.roleModelHeader}><div><strong>{tr('每个角色的模型', 'Model for each role')}</strong><p>{tr('未单独指定的角色跟随前台；自定义模型无法启动时也回到前台模型。', 'Roles without an override follow Foreground. A custom model that cannot start also falls back to Foreground.')}</p></div><Button type="button" variant="outline" size="sm" onClick={() => editFields({ background: undefined, backgroundModels: undefined }, true)}>{tr('重置为默认', 'Reset to default')}</Button></div>
+      <div className={css.roleModelGrid}>{frameworkBackgroundRoles.map(role => <div className={css.roleModelField} key={role}><span>{roleLabel(role)}</span>{props.modelControl!(settings.backgroundModels === undefined ? settings.background : settings.backgroundModels[role], model => editRoleModel(role, model), roleLabel(role), { followModel: settings.foreground, autoLabel: tr('跟随前台', 'Follow Foreground'), autoHint: '' })}</div>)}</div>
+    </section>}
     {mode === 'git' && <GitInvitation key={view?.storageScope ?? 'unresolved'} api={props.api} view={view} tr={tr} />}
     {props.onOpenCredentials && mode === 'git' && <div className={css.actions}><Button onClick={() => { void props.onOpenCredentials!().catch(reason => setError(frameworkErrorText(reason))) }}>{tr('Git 身份认证', 'Git authentication')}</Button></div>}
     {error && <p className={css.errorDetail} role="alert">{error}</p>}{savedCurrent && <p className={css.muted} role="status">{tr('设置已保存。', 'Settings saved.')}</p>}

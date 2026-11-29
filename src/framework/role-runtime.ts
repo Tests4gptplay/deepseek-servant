@@ -34,9 +34,11 @@ import { FrameworkTaskIndex } from './task-index.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type { StoragePort } from '../contracts/ports.js'
-import type { FrameworkClientChange } from './client-contracts.js'
+import type { FrameworkBackgroundRole, FrameworkClientChange } from './client-contracts.js'
+import { resolveRoleModel } from './role-models.js'
 import { DshSessionReader, deriveNativeInputs } from '../adapters/dsh/sessions.js'
 import { NativeCommandSuccess, directDeliveryCompleted } from './native-command-success.js'
 import type { OwnedDshAgent } from '../adapters/dsh/host-types.js'
@@ -71,6 +73,8 @@ import {
 } from './recovery.js'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
+const sameModel = (left: DshModelRoute | undefined, right: DshModelRoute | undefined) =>
+  left?.provider === right?.provider && left?.model === right?.model && left?.reasoningEffort === right?.reasoningEffort
 /** Batch exact-path metadata only inside one immutable Git snapshot. Directory
  * reads remain lazy so the first error and all notice/change ordering stay at
  * the same source occurrence as the former singleton queries. */
@@ -167,6 +171,7 @@ export interface RuntimeConfiguration {
   model?: DshModelRoute
   foreground?: DshModelRoute
   background?: DshModelRoute
+  backgroundModels?: Partial<Record<FrameworkBackgroundRole, DshModelRoute>>
   workerSeats: number
   mode: 'local' | 'git'
   collaborationId: string
@@ -2738,16 +2743,21 @@ export class FrameworkRoleRuntime {
           if (await cancelledAdmission(true)) return
             ;
           if (admission) { admission.phase = 'opening'; admission.executionId = record.identity.executionId }
-          const agent = await this.native.open(record.identity, {
+          const roleModel = resolveRoleModel(this.config, request.role)
+          let agent!: OwnedDshAgent
+          agent = await this.native.open(record.identity, {
             sessionId: record.sessionId,
             cwd: taskWorkspace?.directory ?? this.config.workspace,
             taskWorkspace: taskWorkspace?.directory,
             presetId: this.config.presetId,
-            model: (request.role === 'Foreground' ? this.config.foreground : this.config.background ?? this.config.foreground) ?? this.config.model,
+            model: roleModel.model,
             resume,
             setup: (scope, actual) => {
               this.permissions.attach(scope, actual, request.role);
               const errorTurn = createRoleErrorTurnContext(record.identity);
+              const customModelActive = roleModel.custom && sameModel(actual.model.current(), roleModel.model)
+              let fallback: { error: LlmError; turn: number; step: number; safetyOccurrence: number } | undefined
+              let fallbackUsed = false, turnHasAssistant = false
               let safetyOccurrence = this.environment.safetyOccurrence?.() ?? 0
               const process2 = request.role === 'Foreground' ? new DshForegroundProcessTracker(record.sessionId, actual.session.snapshotEvents()) : void 0;
               if (process2) {
@@ -2764,6 +2774,8 @@ export class FrameworkRoleRuntime {
               }
               scope.on("session/event", (session, event) => {
                 if (session !== actual.session) return
+                if (event.type === 'turn/start') turnHasAssistant = false
+                else if (event.type === 'assistant/message') turnHasAssistant = true
                 const processOwner = this.roleRecords.get(key);
                 // Admission is the native input being consumed by this
                 // execution, not the later Host/Git delivery bookkeeping.
@@ -2821,6 +2833,19 @@ export class FrameworkRoleRuntime {
               })
               scope.on("agent/status", (event) => {
                 if (event.agent !== actual) return
+                if (actual.status === 'idle' && fallback !== undefined) {
+                  const pending = fallback; fallback = undefined
+                  const current = this.roleRecords.get(key)
+                  const fallbackModel = resolveRoleModel(this.config, 'Foreground').model ?? this.ctx.get('agentDefaultModel')?.currentSelection()
+                  if (!this.closed && current?.identity.executionId === record.identity.executionId && current.sessionId === String(actual.session.id)
+                    && fallbackModel && !sameModel(roleModel.model, fallbackModel)) {
+                    actual.model.select(fallbackModel as Parameters<typeof actual.model.select>[0])
+                    void agent.send('The role-specific model failed before producing a response. Continue the already accepted responsibility using the foreground model. Do not repeat committed effects.', `dss-model-fallback:${record.identity.executionId}:${pending.turn}`, 'followup', 'deepseek-servant')
+                      .catch(error => this.error(error, { identity: record.identity, turn: pending.turn, stage: 'role-model-fallback' }))
+                    return
+                  }
+                  this.error(pending.error, { identity: record.identity, turn: pending.turn, step: pending.step, safetyOccurrence: pending.safetyOccurrence })
+                }
                 if (request.role === 'Foreground') {
                   const current = this.roleRecords.get(key)
                   if (this.closed || current?.identity.executionId !== record.identity.executionId || current.sessionId !== String(actual.session.id)) return
@@ -2846,6 +2871,9 @@ export class FrameworkRoleRuntime {
               scope.on("agent/error", (event) => {
                 if (event.agent !== actual) return
                 errorTurn.capture(event.error, event.turn)
+                if (customModelActive && !fallbackUsed && !turnHasAssistant && event.step <= 1 && event.error instanceof LlmError) {
+                  fallbackUsed = true; fallback = { error: event.error, turn: event.turn, step: event.step, safetyOccurrence }; return
+                }
                 this.error(event.error, { identity: record.identity, turn: event.turn, step: event.step, safetyOccurrence });
               });
               const skills = installFrameworkSkillProvider(scope, actual, this.files, {
@@ -4907,8 +4935,9 @@ executionId: binding.executionId, run: persistContext,
     this.workspaces.select(workspace)
     this.config.workspace = workspace
   }
-  setBackgroundModel(model: DshModelRoute | undefined): void {
+  setBackgroundModel(model: DshModelRoute | undefined, models?: Partial<Record<FrameworkBackgroundRole, DshModelRoute>>): void {
     this.config.background = model ? { ...model } : undefined
+    this.config.backgroundModels = models ? structuredClone(models) : undefined
   }
   /** A successful local write schedules metadata refresh without delaying its
    * caller or waking any Agent. Native invalidation follows cache replacement. */

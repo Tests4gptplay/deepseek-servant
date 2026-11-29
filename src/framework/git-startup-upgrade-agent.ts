@@ -2,6 +2,7 @@ import { handoffGitUpgradeNative, type GitUpgradeNativeOwner, type GitUpgradeNat
 import { createHash, randomUUID } from 'node:crypto'
 import { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
+import { LlmError } from '@deepseek-ai/dsh-llm'
 import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { DshAgentGateway, installExecutionGuard } from '../adapters/dsh/agents.js'
@@ -46,6 +47,8 @@ export const gitUpgradeWakePath = 'technical/upgrades/g09-skills-once.json'
 export interface GitUpgradeItem { sourcePath: string; originals: Array<{ path: string; sha256: string }> }
 export interface GitUpgradeWake { version: 1; nativeSessions: string[]; kind: 'dss-g09-git-skills'; operationId: string; pending: GitUpgradeItem[] }
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
+const sameModel = (left: DshModelRoute | undefined, right: DshModelRoute | undefined) =>
+  left?.provider === right?.provider && left?.model === right?.model && left?.reasoningEffort === right?.reasoningEffort
 const folderOf = (path: string) => path.slice(0, path.lastIndexOf('/') + 1)
 const originalPattern = /^skills\/(?:[^/\\\0\r\n]+\/)+(?:record\.json|legacy-git\.json)$/
 class GitUpgradePeerObservation extends Error { constructor(readonly targetPath: string, readonly currentContent: string, readonly sameContent: boolean) { super('The assigned item changed outside this proposal. Only its source history and current bytes were verified; this proposal was not confirmed.') } }
@@ -89,7 +92,7 @@ export class GitStartupUpgradeAgent {
     return result
   }
   constructor(private readonly ctx: Context, private readonly files: FilesStore, private readonly transactions: FrameworkTransactions,
-    private readonly config: { cwd: string; presetId?: string; model?: DshModelRoute; changed?(): void; beforeWakeRetirement?(): Promise<void>; nativeRetirement?(result: GitUpgradeNativeRetirement): void },
+    private readonly config: { cwd: string; presetId?: string; model?: DshModelRoute; fallbackModel?: DshModelRoute; changed?(): void; beforeWakeRetirement?(): Promise<void>; nativeRetirement?(result: GitUpgradeNativeRetirement): void },
     private readonly gateway: Pick<DshAgentGateway, 'create'> = new DshAgentGateway(ctx)) {}
   async start(signal: AbortSignal): Promise<'not-needed' | 'pending' | 'complete' | 'converted-native-pending'> {
     signal.throwIfAborted()
@@ -204,7 +207,21 @@ export class GitStartupUpgradeAgent {
     let creationFailure: DshAgentCreationFailure | undefined
     let executionFailed = false, executionError: unknown
     if (!verified) {
+      let fallbackTurn: number | undefined, fallbackUsed = false
       const setup: DshAgentRequest['setup'] = (scope, agent) => {
+        const customModelActive = this.config.fallbackModel !== undefined && !sameModel(this.config.model, this.config.fallbackModel)
+          && sameModel(agent.model.current(), this.config.model)
+        let turnHasAssistant = false
+        scope.on('session/event', (session, event) => {
+          if (session !== agent.session) return
+          if (event.type === 'turn/start') turnHasAssistant = false
+          else if (event.type === 'assistant/message') turnHasAssistant = true
+        })
+        scope.on('agent/error', event => {
+          if (event.agent === agent && customModelActive && !fallbackUsed && !turnHasAssistant && event.step <= 1 && event.error instanceof LlmError) {
+            fallbackUsed = true; fallbackTurn = event.turn
+          }
+        })
         scope.systemPrompt.section({ name: 'deepseek-servant:once-git-upgrade', order: 100, interpolate: false, text: prompt })
         const off = installExecutionGuard(scope, agent, (_owner, name) => !closed && name === toolName)
         scope.effect(() => off, 'dss.once-git-upgrade-tools')
@@ -265,6 +282,12 @@ export class GitStartupUpgradeAgent {
           signal.throwIfAborted()
           await handle.send(prompt + '\nAssignment: ' + encode(assigned), 'g09:' + assigned.operationId + ':' + randomUUID(), 'followup', 'deepseek-servant')
           await Promise.race([handle.whenIdle(), interrupted]); signal.throwIfAborted()
+          if (fallbackTurn !== undefined && this.config.fallbackModel) {
+            const turn = fallbackTurn; fallbackTurn = undefined
+            handle.actualAgent.model.select(this.config.fallbackModel as Parameters<typeof handle.actualAgent.model.select>[0])
+            await handle.send('The role-specific model failed before producing a response. Continue the already accepted responsibility using the foreground model. Do not repeat committed effects.', `g09:model-fallback:${assigned.operationId}:${turn}`, 'followup', 'deepseek-servant')
+            await Promise.race([handle.whenIdle(), interrupted]); signal.throwIfAborted()
+          }
         } finally { signal.removeEventListener('abort', stop); await cancellation }
       } catch (error) {
         executionFailed = true; executionError = error; throw error
