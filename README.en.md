@@ -73,6 +73,11 @@ See [Installation & upgrade](docs/INSTALLATION.md) for installation sources, Des
 
 These linked guides are in Chinese. Model providers, tools and workspace permissions are managed by DSH. Repository content is shared with authorized collaborators, so choose a repository appropriate for the intended collaboration.
 
+## Long-running showcase: Whalebone North
+
+- **[Dot run: Four days from task acceptance to delivery](docs/testing/0.5.2/dot-long-run/README.en.md).** The run took 94h 35m 31s through archiving. It resumed the original tasks after cloud rollbacks and closed with a playable build.
+- **[Work run: Recovery and correction over 41 hours](docs/testing/0.5.2/work-long-run/README.md)** (Chinese). A separate run examining task handoffs and recovery.
+
 ## Origins & licenses
 
 DeepSeek Servant extends the agent design approach of [Chat Agent Harness (CAH)](https://github.com/Tests4gptplay/chat-agent-harness), using DeepSeek Harness's native capabilities for continuous task execution.
