@@ -135,7 +135,7 @@ export function ManualCleanupPanel({ api, storageScope, tr, changed }: {
       <h4>{labels[pending.action]}</h4>
       <p>{pending.action === 'tasks' ? tr('只删除本次预览的已结束任务历史；成果、技能和知识保留。', 'Only the ended task history in this preview is removed; artifacts, skills and knowledge remain.')
         : pending.action === 'conversation' ? tr('只清理本次选择的前台聊天；若原前台执行仍在运行，会先停止并收取其尾部输出。之后的新聊天、后台任务及工作清单、缓存保留。', 'Clears only this selected Foreground conversation. If its original execution is still running, it is stopped and its final output is collected. Later messages, background tasks, List and Cache remain.')
-        : pending.action === 'all' ? tr('执行全部清理项，并直接清空 archives/、heartbeats/ 和旧 instances/ 目录。运行中的实例可重新写入心跳；技能、知识、宿主会话日志和用户工作区保留。', 'Runs every cleanup action and directly clears the archives/, heartbeats/ and legacy instances/ directories. Running instances can write their heartbeat again; skills, knowledge, Host session logs and user workspaces remain.')
+        : pending.action === 'all' ? tr('执行下列六类清理；技能、知识、宿主会话日志和用户工作区保留。', 'Runs the six cleanup categories below; skills, knowledge, Host session logs and user workspaces remain.')
         : pending.action === 'debug' ? tr('只删除本次预览的调试记录；之后新增或改写的记录保留，其他长期记录和任务不受影响。', 'Only the debug records in this preview are removed. Later additions or changes and other long-term records and tasks remain.')
         : pending.action === 'archives' ? tr('直接清空整个 DSS archives/ 目录，不扫描或逐项筛选其中内容；任务工作区不受影响。', 'Directly clears the entire DSS archives/ directory without scanning or filtering its contents; task workspaces are not affected.')
         : tr('只清空本次预览的工作清单与缓存；心跳、聊天和任务档案保留。', 'Clears only the reviewed List and Cache; heartbeats, conversations and task archives remain.')}</p>
@@ -145,9 +145,12 @@ export function ManualCleanupPanel({ api, storageScope, tr, changed }: {
         {pending.filePreview.roots?.map(root => <p key={root}>{root}</p>)}
         {pending.filePreview.files.map(file => <p key={file.path}>{file.path}</p>)}</div>}
       {pending.allPreview && <div>
-        <p>{pending.allPreview.tasks.tasks.length} {tr('个已结束任务', 'ended tasks')} · {pending.allPreview.conversation.messageIds.length} {tr('条前台聊天记录', 'Foreground conversation messages')}</p>
-        <p>{pending.allPreview.planning.files.length + pending.allPreview.debug.files.length} {tr('个已预览文件', 'reviewed files')}</p>
-        {[...(pending.allPreview.archives.roots ?? []), ...(pending.allPreview.heartbeats.roots ?? [])].map(root => <p key={root}>{root}</p>)}
+        <p>{tr('已结束任务', 'Ended tasks')}: {pending.allPreview.tasks.tasks.length}</p>
+        <p>{tr('前台聊天', 'Foreground conversation')}: {pending.allPreview.conversation.messageIds.length}</p>
+        <p>{tr('工作清单与缓存', 'Working List and Cache')}: {pending.allPreview.planning.files.length} {tr('个文件', 'files')}</p>
+        <p>{tr('调试记录', 'Debug records')}: {pending.allPreview.debug.files.length} {tr('个文件', 'files')}</p>
+        <p>archives/ · {tr('直接清空目录', 'clear directory directly')}</p>
+        <p>heartbeats/ · {tr('旧 instances/ · 直接清空目录', 'legacy instances/ · clear directories directly')}</p>
       </div>}
       <Button type="button" variant="primary" disabled={busy} onClick={() => void confirm()}>{tr('确认清理', 'Confirm cleanup')}</Button>
       <Button type="button" variant="outline" disabled={busy} onClick={() => { setPending(undefined); setError('') }}>{pending.submitted ? tr('关闭（不撤销已发送请求）', 'Close (does not cancel the submitted request)') : tr('取消', 'Cancel')}</Button>
