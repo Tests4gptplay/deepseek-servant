@@ -712,6 +712,8 @@ function FrameworkSettingsForm(props: FrameworkPageProps & { afterSettings?: Rea
     if (apply) save()
   }
   const edit = <K extends keyof FrameworkClientSettings>(key: K, value: FrameworkClientSettings[K], apply = false) => editFields({ [key]: value }, apply)
+  const editWorkerLimit = (key: 'workerSoftLimitMinutes' | 'workerHardLimitMinutes', value: string) =>
+    edit(key, value === '' ? undefined : Number(value))
   const editRoleModel = (role: FrameworkBackgroundRole, model: FrameworkClientModel | undefined) => {
     const current = settingsRef.current
     const backgroundModels = { ...current.backgroundModels }
@@ -746,9 +748,19 @@ function FrameworkSettingsForm(props: FrameworkPageProps & { afterSettings?: Rea
       {props.presetControl && <div className={css.field}><span>{tr('工作模式', 'Working mode')}</span>{props.presetControl(settings.presetId, presetId => edit('presetId', presetId, true))}<p className={css.muted}>{tr('选择 Agent 的工具与工作方式', 'Choose the Agent tools and working style')}</p></div>}
       {props.modelControl && <div className={css.field}><span>{tr('后台模型', 'Background model')}</span>{props.modelControl(settings.background, background => editFields({ background, backgroundModels: undefined }, true), tr('后台模型', 'Background model'), { followModel: settings.foreground, autoLabel: tr('跟随前台', 'Follow Foreground'), autoHint: '', captionMaxLength: 24, captionOverride: customModels ? tr('自定义', 'Custom') : undefined })}<div className={css.advancedModelActions}><Button type="button" variant="ghost" size="sm" aria-expanded={advancedModelsOpen} onClick={() => setAdvancedModelsOpen(open => !open)}>{tr('高级设置', 'Advanced settings')}</Button></div></div>}
     </div>
-    {props.modelControl && advancedModelsOpen && <section className={css.roleModelPanel} aria-label={tr('后台角色模型', 'Background role models')}>
+    {props.modelControl && advancedModelsOpen && <section className={css.roleModelPanel} aria-label={tr('后台高级设置', 'Advanced background settings')}>
       <div className={css.roleModelHeader}><div><strong>{tr('每个角色的模型', 'Model for each role')}</strong><p>{tr('未单独指定的角色跟随前台；自定义模型无法启动时也回到前台模型。', 'Roles without an override follow Foreground. A custom model that cannot start also falls back to Foreground.')}</p></div><Button type="button" variant="outline" size="sm" onClick={() => editFields({ background: undefined, backgroundModels: undefined }, true)}>{tr('重置为默认', 'Reset to default')}</Button></div>
-      <div className={css.roleModelGrid}>{frameworkBackgroundRoles.map(role => <div className={css.roleModelField} key={role}><span>{roleLabel(role)}</span>{props.modelControl!(settings.backgroundModels === undefined ? settings.background : settings.backgroundModels[role], model => editRoleModel(role, model), roleLabel(role), { followModel: settings.foreground, autoLabel: tr('跟随前台', 'Follow Foreground'), autoHint: '', captionMaxLength: 24 })}</div>)}</div>
+      <div className={css.roleModelGrid}>
+        {frameworkBackgroundRoles.map(role => <div className={css.roleModelField} key={role}><span>{roleLabel(role)}</span>{props.modelControl!(settings.backgroundModels === undefined ? settings.background : settings.backgroundModels[role], model => editRoleModel(role, model), roleLabel(role), { followModel: settings.foreground, autoLabel: tr('跟随前台', 'Follow Foreground'), autoHint: '', captionMaxLength: 24 })}</div>)}
+        <div className={css.roleModelField}>
+          <span>{tr('Worker 生命周期管理', 'Worker lifecycle')}</span>
+          <div className={css.workerLifecycleLimits}>
+            <label className={css.workerLifecycleLimit}><span>{tr('软上限（分钟）', 'Soft limit (min)')}</span><Input type="number" min={1} step={1} value={settings.workerSoftLimitMinutes ?? ''} onChange={event => editWorkerLimit('workerSoftLimitMinutes', event.target.value)} onBlur={save} /></label>
+            <label className={css.workerLifecycleLimit}><span>{tr('硬上限（分钟）', 'Hard limit (min)')}</span><Input type="number" min={1} step={1} value={settings.workerHardLimitMinutes ?? ''} onChange={event => editWorkerLimit('workerHardLimitMinutes', event.target.value)} onBlur={save} /></label>
+          </div>
+          <small className={css.workerLifecycleHint}>{tr('留空表示不设限。', 'Leave blank for no limit.')}</small>
+        </div>
+      </div>
     </section>}
     {mode === 'git' && <GitInvitation key={view?.storageScope ?? 'unresolved'} api={props.api} view={view} tr={tr} />}
     {props.onOpenCredentials && mode === 'git' && <div className={css.actions}><Button onClick={() => { void props.onOpenCredentials!().catch(reason => setError(frameworkErrorText(reason))) }}>{tr('Git 身份认证', 'Git authentication')}</Button></div>}

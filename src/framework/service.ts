@@ -53,8 +53,10 @@ import { GitAuthorityStore } from './git-authority.js'
 import { taskArchiveHostKey } from './task-archive.js'
 const model = z.object({ provider: z.string(), model: z.string(), reasoningEffort: z.string().optional() });
 const backgroundModels = z.object({ Organizer: model.optional(), Planner: model.optional(), Worker: model.optional(), Recorder: model.optional(), Helper: model.optional() });
+const workerLimit = z.number().finite().transform(value => value > 0 ? value : undefined).optional();
 const settingsSchema = z.object({ name: z.string(), userName: z.string(), localDirectory: z.string(), ownerRepo: z.string(), repositoryDirectory: z.string(),
-    collaborationId: z.string().min(1), workerSeats: z.number().int().nonnegative(), workspace: z.string(), presetId: z.string().optional(), permissionPreset: z.string().optional(),
+    collaborationId: z.string().min(1), workerSeats: z.number().int().nonnegative(), workerSoftLimitMinutes: workerLimit, workerHardLimitMinutes: workerLimit,
+    workspace: z.string(), presetId: z.string().optional(), permissionPreset: z.string().optional(),
     foreground: model.optional(), background: model.optional(), backgroundModels: backgroundModels.optional(), showCornerCharacter: z.boolean().optional(), swapPageIllustrations: z.boolean().optional() });
 interface Saved {
     revision: string;
@@ -617,6 +619,7 @@ export class FrameworkService implements Omit<FrameworkClientApi, 'subscribeChan
             runtime = new FrameworkRoleRuntime(this.ctx, connection.files, connection.records, {
                 scope: connection.scope, member: connection.registration.member, instanceUUID: connection.registration.instanceUUID, primary: connection.registration.primary, workspace: workspace.directory,
                 workerSeats: settings.workerSeats, mode, collaborationId: settings.collaborationId, presetId: settings.presetId,
+                workerSoftLimitMinutes: settings.workerSoftLimitMinutes, workerHardLimitMinutes: settings.workerHardLimitMinutes,
                 foreground: settings.foreground, background: settings.background, backgroundModels: settings.backgroundModels, permissionPreset: settings.permissionPreset,
             }, { initialization: connection.initialization, sharedRecords: connection.sharedRecords, members: () => resource.resources.map(row => row.member), resources: () => resource.resources, capacity: createRecorderCapacity(connection.files),
                 changed: change => this.changed(change), resolved: target => this.resolveRoleErrors(mode, connection.scope, target),
@@ -999,6 +1002,7 @@ export class FrameworkService implements Omit<FrameworkClientApi, 'subscribeChan
                 if (!runtime && access) runtime = new FrameworkRoleRuntime(this.ctx, access.connection.files, access.connection.records, {
                     scope: access.connection.scope, member: access.connection.identity.login, instanceUUID: access.connection.identity.instanceUUID, primary: mode === 'local',
                     workspace: settings.workspace, workerSeats: settings.workerSeats, mode, collaborationId: settings.collaborationId,
+                    workerSoftLimitMinutes: settings.workerSoftLimitMinutes, workerHardLimitMinutes: settings.workerHardLimitMinutes,
                     presetId: settings.presetId, foreground: settings.foreground, background: settings.background, backgroundModels: settings.backgroundModels, permissionPreset: settings.permissionPreset,
                 }, { sharedRecords: access.connection.sharedRecords, observationRecords: access.connection.records, members: () => [], resources: () => [], heartbeat: async () => {}, ...this.safetyCallbacks(mode), error: (error, origin, safety) => { this.report(mode, error, access.connection.scope, undefined, origin, safety); }, resolved: target => this.resolveRoleErrors(mode, access.connection.scope, target), oldLocalControlRecovered: taskId => this.clearLegacyLocalControlIssue(access.connection.scope, taskId), changed: change => this.changed(change), cancelPending: reason => access.connection.cancelPending(reason) });
                 if (active) await this.stopManualCleanup(active);
@@ -1140,6 +1144,7 @@ export class FrameworkService implements Omit<FrameworkClientApi, 'subscribeChan
         const runtime = active ?? new FrameworkRoleRuntime(this.ctx, access.connection.files, access.connection.records, {
             scope: access.connection.scope, member: access.connection.identity.login, instanceUUID: access.connection.identity.instanceUUID, primary: true,
             workspace: settings.workspace, workerSeats: settings.workerSeats, mode: 'local', collaborationId: settings.collaborationId,
+            workerSoftLimitMinutes: settings.workerSoftLimitMinutes, workerHardLimitMinutes: settings.workerHardLimitMinutes,
             presetId: settings.presetId, foreground: settings.foreground, background: settings.background, backgroundModels: settings.backgroundModels, permissionPreset: settings.permissionPreset,
         }, { members: () => [], resources: () => [], heartbeat: async () => {}, ...this.safetyCallbacks('local'), error: (error, origin, safety) => { this.report('local', error, access.connection.scope, undefined, origin, safety); }, resolved: target => this.resolveRoleErrors('local', access.connection.scope, target), oldLocalControlRecovered: taskId => this.clearLegacyLocalControlIssue(access.connection.scope, taskId), changed: change => this.changed(change) });
         if (runtime.config.scope !== access.connection.scope) throw new Error('Cleanup belongs to another Local storage scope.');
@@ -1501,7 +1506,7 @@ export class FrameworkService implements Omit<FrameworkClientApi, 'subscribeChan
     configure(input: Parameters<FrameworkClientApi['configure']>[0]): Promise<FrameworkClientView> {
         let mode: FrameworkMode, settings: FrameworkClientSettings, requested: FrameworkClientSettings,
             changedFields: Array<keyof FrameworkClientSettings> | undefined, commandId: string,
-            backgroundOnly = false, conversationBarrier = true;
+            runtimeOnly = false, conversationBarrier = true;
         // Existing conversation identities remain readable; settings no longer select/create groups.
         const applyChanges = (base: FrameworkClientSettings): FrameworkClientSettings => settingsSchema.parse({
             ...(changedFields === undefined ? requested : { ...base, ...Object.fromEntries(changedFields.map(key => [key, requested[key]])) }),
@@ -1529,10 +1534,12 @@ export class FrameworkService implements Omit<FrameworkClientApi, 'subscribeChan
             const current = this.config(mode);
             settings = applyChanges(current.settings);
             if (this.moveError(mode, settings)) throw this.moveError(mode, settings);
-            const { background: previousBackground, backgroundModels: previousBackgroundModels, ...previousFields } = current.settings;
-            const { background, backgroundModels, ...nextFields } = settings;
+            const { background: previousBackground, backgroundModels: previousBackgroundModels,
+                workerSoftLimitMinutes: previousSoftLimit, workerHardLimitMinutes: previousHardLimit, ...previousFields } = current.settings;
+            const { background, backgroundModels, workerSoftLimitMinutes, workerHardLimitMinutes, ...nextFields } = settings;
             const idleSettings = ![...this.configurationOwners].some(value => value.mode === mode) && !this.conversationBarriers.has(mode);
-            backgroundOnly = idleSettings && (!isDeepStrictEqual(previousBackground, background) || !isDeepStrictEqual(previousBackgroundModels, backgroundModels))
+            runtimeOnly = idleSettings && (!isDeepStrictEqual(previousBackground, background) || !isDeepStrictEqual(previousBackgroundModels, backgroundModels)
+                || previousSoftLimit !== workerSoftLimitMinutes || previousHardLimit !== workerHardLimitMinutes)
                 && isDeepStrictEqual(omitAbsentFields(previousFields), omitAbsentFields(nextFields));
             // Unrelated settings retain this conversation's independent access.
             // Existing unfinished configuration still owns its original order.
@@ -1621,6 +1628,7 @@ export class FrameworkService implements Omit<FrameworkClientApi, 'subscribeChan
                 running.workspaceSelection = settings.workspace;
                 const configured = this.config(mode).settings;
                 running.runtime.setBackgroundModel(configured.background, configured.backgroundModels);
+                running.runtime.setWorkerLifecycleLimits(configured.workerSoftLimitMinutes, configured.workerHardLimitMinutes);
             }
             finishAccessTransition?.(); finishAccessTransition = undefined;
             // New storage selection is published. Registration, heartbeat and
@@ -1634,7 +1642,7 @@ export class FrameworkService implements Omit<FrameworkClientApi, 'subscribeChan
             // not another publication. Unfinished configuration still follows
             // its original registration/recovery path; ordinary Host heartbeat
             // and resource observation continue independently.
-            const updateRegistration = hot && running && (mode !== 'git' && !backgroundOnly || predecessors.length > 0
+            const updateRegistration = hot && running && (mode !== 'git' && !runtimeOnly || predecessors.length > 0
                 || this.configurationErrors.has(mode) || previous.settings.workerSeats !== settings.workerSeats
                 || running.connection.registration.workerSeats !== settings.workerSeats);
             if (updateRegistration) signal.addEventListener('abort', cancelUpdate, { once: true });

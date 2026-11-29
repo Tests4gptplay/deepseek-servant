@@ -38,6 +38,8 @@ export interface FrameworkClientSettings {
   repositoryDirectory: string
   collaborationId: string
   workerSeats: number
+  workerSoftLimitMinutes?: number
+  workerHardLimitMinutes?: number
   workspace: string
   presetId?: string
   permissionPreset?: string

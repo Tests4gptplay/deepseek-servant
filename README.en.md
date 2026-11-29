@@ -40,6 +40,11 @@ The two independently developed projects show **architectural convergence** in s
 
 [Release notes](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.6.en.md) · [Complex-task and stress verification](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.6-complex-acceptance.md) · [Download 0.5.6](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.6)
 
+## What’s new in 0.6.0 (development)
+
+- **Per-role background models:** Choose models separately for Organizer, Planner, Worker, Recorder and Helper. Roles without an override follow the foreground model.
+- **Worker lifecycle controls:** At the soft limit, a Worker organizes its progress and prepares a W2W handoff, while retaining the option to finish and deliver directly to the Planner when appropriate. At the hard limit, the Host takes over the current Worker and performs a W2W handoff. Either limit can be left unset.
+
 ## What’s new in 0.5.5
 
 - Folder browsing and creation continue to use DSH’s native directory-browser component, without a fixed version requirement from DSS.

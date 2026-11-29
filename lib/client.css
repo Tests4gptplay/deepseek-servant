@@ -1829,11 +1829,34 @@
 .page_roleModelField .page_modelLabel {
   flex: 1 1 auto;
 }
+.page_workerLifecycleLimits {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+.page_workerLifecycleLimit {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+}
+.page_workerLifecycleLimit > * {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.page_workerLifecycleHint {
+  color: var(--dsw-alias-label-secondary);
+}
 @media (max-width: 640px) {
   .page_roleModelHeader {
     flex-direction: column;
   }
   .page_roleModelGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .page_workerLifecycleLimits {
     grid-template-columns: minmax(0, 1fr);
   }
 }

@@ -39,6 +39,7 @@ import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
 import type { StoragePort } from '../contracts/ports.js'
 import type { FrameworkBackgroundRole, FrameworkClientChange } from './client-contracts.js'
 import { resolveRoleModel } from './role-models.js'
+import { workerLifecyclePrompt } from './worker-prompt.js'
 import { DshSessionReader, deriveNativeInputs } from '../adapters/dsh/sessions.js'
 import { NativeCommandSuccess, directDeliveryCompleted } from './native-command-success.js'
 import type { OwnedDshAgent } from '../adapters/dsh/host-types.js'
@@ -111,7 +112,7 @@ interface TaskNotice { version: string; messageId: string; delivered: boolean }
 interface TaskNoticeState { consumedAt: number; signals: Map<string, TaskNotice>; consumptions: Map<string, Map<string, { version: string; notices: Set<TaskNotice> }>> }
 interface ClaimedNotificationContext { taskId?: string; signals: string[] }
 interface NotificationClaim { helperWakes?: RoleWake[]; lifecycleId?: string; claimedNotifications?: ClaimedNotificationContext[]; commandId: string; executionId: string; wakeId: string; taskId?: string; initialSignals: string[]; sources: Array<{ path: string; version: string }> }
-interface RoleRecord { foregroundCollaborationId?: string; nativeRetirements?: Array<{ sessionId: string; executionId: string; wakeId?: string; helper?: Pick<RoleRecord, 'delivery' | 'lastWake' | 'notificationClaims'> }>; taskWorkspace?: TaskWorkspaceLocation; notificationClaims?: Record<string, NotificationClaim>; businessTransferred?: boolean; workerRelayPending?: true; foregroundOutputIds?: string[]; gitSettledWakeId?: string; identity: WorkIdentity; sessionId: string; generation: number; completedRound?: boolean; lastWake?: RoleWake; delivery?: { request: RoleWake; messageId: string; text?: string; confirmed: boolean; sequence?: number }; released?: boolean; stopped?: boolean; stopIntent?: NativeStopEvidence; stopUnknown?: { reason: string; jobs: string[] } }
+interface RoleRecord { foregroundCollaborationId?: string; nativeRetirements?: Array<{ sessionId: string; executionId: string; wakeId?: string; helper?: Pick<RoleRecord, 'delivery' | 'lastWake' | 'notificationClaims'> }>; taskWorkspace?: TaskWorkspaceLocation; notificationClaims?: Record<string, NotificationClaim>; businessTransferred?: boolean; workerRelayPending?: true; workerLifecycle?: { startedAt: number; softNotified?: true }; foregroundOutputIds?: string[]; gitSettledWakeId?: string; identity: WorkIdentity; sessionId: string; generation: number; completedRound?: boolean; lastWake?: RoleWake; delivery?: { request: RoleWake; messageId: string; text?: string; confirmed: boolean; sequence?: number }; released?: boolean; stopped?: boolean; stopIntent?: NativeStopEvidence; stopUnknown?: { reason: string; jobs: string[] } }
 /** Fold only on explicit Foreground cancel; ordinary waiting/polling never reads this history.
  * An actual appended input leaves the inbox; a nonempty queue alone cannot prove the turn was pure. */
 function foregroundAbortEvidence(messageId: string) {
@@ -174,6 +175,8 @@ export interface RuntimeConfiguration {
   background?: DshModelRoute
   backgroundModels?: Partial<Record<FrameworkBackgroundRole, DshModelRoute>>
   workerSeats: number
+  workerSoftLimitMinutes?: number
+  workerHardLimitMinutes?: number
   mode: 'local' | 'git'
   collaborationId: string
 }
@@ -405,6 +408,8 @@ export class FrameworkRoleRuntime {
   private readonly observedTerminalTasks = new Map<string, 'complete' | 'cancelled'>();
   private readonly skillProviders = new Map<string, ReturnType<typeof installFrameworkSkillProvider>>()
   private skillCacheRefresh?: FrameworkSkillCacheRefresh
+  private workerLifecycleTimers?: Map<string, { executionId: string; signature: string; timer: NodeJS.Timeout }>
+  private workerLifecycleRevision = 0
   private workOperations?: Map<string, Promise<unknown>>
   private pendingForegroundResets?: Set<string>
   private readonly observationRecordWrites = new Map<string, { identity: WorkIdentity; promise: Promise<ObservationRecord> }>()
@@ -1154,7 +1159,9 @@ export class FrameworkRoleRuntime {
         const live = this.roleRecords.get(workId)
         if (live?.identity.executionId === record.identity.executionId && live.sessionId === record.sessionId) {
           ; (this.roleBases ??= new Map()).set(workId, structuredClone(saved))
-          this.roleRecords.set(workId, { ...saved, ...(live.businessTransferred ? { businessTransferred: true } : {}), workerRelayPending: live.workerRelayPending })
+          const updated = { ...saved, ...(live.businessTransferred ? { businessTransferred: true } : {}), workerRelayPending: live.workerRelayPending }
+          this.roleRecords.set(workId, updated)
+          this.syncWorkerLifecycle(updated)
           if (saved.stopped || saved.released) this.wakeConsumptions?.delete(saved.identity.executionId)
           const stopping = this.stopOperations?.get(JSON.stringify([workId, saved.identity.executionId]))
           if (stopping && saved.stopped) { stopping.persistedStopped = true; if (stopping.settled) stopping.result = { status: 'stopped' } }
@@ -1201,6 +1208,9 @@ export class FrameworkRoleRuntime {
         gitSettledWakeId: record.gitSettledWakeId ?? latest.gitSettledWakeId,
         businessTransferred: record.businessTransferred || latest.businessTransferred,
         completedRound: record.completedRound || latest.completedRound,
+        workerLifecycle: latest.workerLifecycle
+          ? { ...latest.workerLifecycle, ...(record.workerLifecycle?.softNotified ? { softNotified: true as const } : {}) }
+          : record.workerLifecycle,
         stopped: record.stopped || latest.stopped,
         released: record.released || latest.released,
         stopUnknown: latest.stopIntent?.phase === 'disposed' && latest.stopIntent.jobs.length === 0 && JSON.stringify(record.stopIntent) !== JSON.stringify(latest.stopIntent)
@@ -1322,6 +1332,7 @@ export class FrameworkRoleRuntime {
         record = { ...record, businessTransferred: true, workerRelayPending: currentOwner.workerRelayPending }
       }
       this.roleRecords.set(workId, record)
+      this.syncWorkerLifecycle(record)
       this.continueNativeRetirements(record)
       if (record.stopped || record.released) this.wakeConsumptions?.delete(record.identity.executionId)
       const stopping = this.stopOperations?.get(JSON.stringify([workId, record.identity.executionId]))
@@ -2745,6 +2756,7 @@ export class FrameworkRoleRuntime {
             ;
           if (admission) { admission.phase = 'opening'; admission.executionId = record.identity.executionId }
           const roleModel = resolveRoleModel(this.config, request.role)
+          let lifecyclePromptRevision = this.workerLifecycleRevision
           let agent!: OwnedDshAgent
           agent = await this.native.open(record.identity, {
             sessionId: record.sessionId,
@@ -2831,6 +2843,13 @@ export class FrameworkRoleRuntime {
               if (row.value.recovery) scope.systemPrompt.section({
                 name: 'deepseek-servant:recovery-input', order: 102, interpolate: false,
                 text: 'Continue the accepted responsibility from the original input below, available native session history and current Task material. The original input is historical context, not permission to repeat already committed effects. Recovery facts: ' + JSON.stringify({ ...request.context, originalInput: request.context?.originalInput ?? row.value.recovery.original?.text, originalWake: request.context?.originalWake ?? row.value.recovery.original?.request.id })
+              })
+              lifecyclePromptRevision = this.workerLifecycleRevision
+              const lifecyclePrompt = request.role === 'Worker' && !binding.direct
+                ? workerLifecyclePrompt(this.workerLifecycleLimit(this.config.workerSoftLimitMinutes), this.workerLifecycleLimit(this.config.workerHardLimitMinutes))
+                : undefined
+              if (lifecyclePrompt) scope.systemPrompt.section({
+                name: 'deepseek-servant:worker-lifecycle', order: 102, interpolate: false, text: lifecyclePrompt
               })
               scope.on("agent/status", (event) => {
                 if (event.agent !== actual) return
@@ -2932,14 +2951,19 @@ export class FrameworkRoleRuntime {
           const currentAfterSend = this.roleRecords.get(key)
           let closedWithRole = false
           if (currentAfterSend?.identity.executionId === record.identity.executionId && !currentAfterSend.businessTransferred) {
+            const acceptedRecord = this.startWorkerLifecycle(record)
             // Normal acceptance closes its exact wake in the existing
             // role CAS. Recovery still retires its older adopted inputs first.
             const closeWake = this.records instanceof GitAuthorityStore && !recovery
               && !row.value.admission && acceptedAdmission?.reportedAt === undefined && !this.wakeWrites.has(row.key)
               ? { key: row.key, requestId: request.id } : undefined
-            await this.saveRole({ ...record, lastWake: request, delivery: { request, messageId, confirmed: true } }, false, 'confirm',
+            await this.saveRole({ ...acceptedRecord, lastWake: request, delivery: { request, messageId, confirmed: true } }, false, 'confirm',
               false, undefined, undefined, undefined, closeWake)
             closedWithRole = !!closeWake
+            const accepted = this.roleRecords.get(key)
+            if (request.role === 'Worker' && !binding.direct && lifecyclePromptRevision !== this.workerLifecycleRevision
+              && accepted?.identity.executionId === record.identity.executionId && accepted.delivery?.confirmed)
+              this.notifyWorkerLifecycleSettings(accepted, this.workerLifecycleRevision)
           }
           await this.confirmAdoptedWakes(request, recovery)
           if (!closedWithRole) await this.updateWake(row.key, current => current ? { ...current, delivered: true, admission: undefined } : undefined)
@@ -3788,6 +3812,7 @@ executionId: binding.executionId, run: persistContext,
   }
   private retireWorkerBusiness(record: RoleRecord, keepSeat = record.workerRelayPending === true): void {
     const id = record.identity.executionId
+    this.clearWorkerLifecycle(record.identity.workId)
     this.retiredWorkers ??= new Map()
     if (!this.retiredWorkers.has(id)) this.retiredWorkers.set(id, record)
     const current = this.roleRecords.get(record.identity.workId)
@@ -4939,6 +4964,155 @@ executionId: binding.executionId, run: persistContext,
   setBackgroundModel(model: DshModelRoute | undefined, models?: Partial<Record<FrameworkBackgroundRole, DshModelRoute>>): void {
     this.config.background = model ? { ...model } : undefined
     this.config.backgroundModels = models ? structuredClone(models) : undefined
+  }
+  setWorkerLifecycleLimits(softMinutes?: number, hardMinutes?: number): void {
+    const soft = this.workerLifecycleLimit(softMinutes), hard = this.workerLifecycleLimit(hardMinutes)
+    const changed = soft !== this.workerLifecycleLimit(this.config.workerSoftLimitMinutes)
+      || hard !== this.workerLifecycleLimit(this.config.workerHardLimitMinutes)
+    this.config.workerSoftLimitMinutes = soft
+    this.config.workerHardLimitMinutes = hard
+    const revision = changed ? ++this.workerLifecycleRevision : undefined
+    for (const [workId, current] of this.roleRecords) {
+      let record = current
+      if (this.workerLifecycleEnabled() && this.workerLifecycleWorker(record) && !this.workerLifecycleStarted(record)
+        && record.delivery?.confirmed && this.workerLifecycleExecutionActive(record)) {
+        record = { ...record, workerLifecycle: { startedAt: Date.now() } }
+        this.roleRecords.set(workId, record)
+        this.startMaintenance('worker-lifecycle-start:' + record.identity.executionId,
+          () => this.saveRole(record), { identity: record.identity, stage: 'worker-lifecycle-start' })
+      }
+      this.syncWorkerLifecycle(record)
+      if (revision && record.delivery?.confirmed && this.workerLifecycleExecutionActive(record))
+        this.notifyWorkerLifecycleSettings(record, revision)
+    }
+  }
+  private notifyWorkerLifecycleSettings(record: RoleRecord, revision: number): void {
+    const prompt = workerLifecyclePrompt(this.config.workerSoftLimitMinutes, this.config.workerHardLimitMinutes)
+    const text = prompt ? 'Worker lifecycle settings changed for this execution.\n' + prompt
+      : 'Worker lifecycle limits are now unset for this execution. Continue under the ordinary Worker rules without a lifecycle soft or hard limit.'
+    const messageId = this.bootId + ':' + revision
+    this.startMaintenance('worker-lifecycle-settings:' + record.identity.executionId + ':' + messageId, async () => {
+      if (revision !== this.workerLifecycleRevision) return
+      const current = this.roleRecords.get(record.identity.workId)
+      if (current?.identity.executionId !== record.identity.executionId || !this.workerLifecycleExecutionActive(current)) return
+      const agent = this.native.get(record.identity.workId, record.identity.executionId)
+      if (agent) await agent.send(text, 'dss-worker-lifecycle-settings:' + record.identity.executionId + ':' + messageId, 'steer', 'deepseek-servant')
+    }, { identity: record.identity, stage: 'worker-lifecycle-settings' })
+  }
+  private workerLifecycleLimit(value: number | undefined): number | undefined {
+    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+  }
+  private workerLifecycleEnabled(): boolean {
+    return this.workerLifecycleLimit(this.config.workerSoftLimitMinutes) !== undefined
+      || this.workerLifecycleLimit(this.config.workerHardLimitMinutes) !== undefined
+  }
+  private workerLifecycleWorker(record: RoleRecord): boolean {
+    return record.identity.role === 'Worker' && !!record.identity.taskId && !!record.identity.member && !!record.identity.workerId
+      && !(record.delivery?.request ?? record.lastWake)?.sources.some(source => parseDirectSignal(source.path.slice(source.path.lastIndexOf('/') + 1)))
+  }
+  private workerLifecycleStarted(record: RoleRecord): record is RoleRecord & { workerLifecycle: { startedAt: number; softNotified?: true } } {
+    return Number.isFinite(record.workerLifecycle?.startedAt) && record.workerLifecycle!.startedAt > 0
+  }
+  private workerLifecycleExecutionActive(record: RoleRecord): boolean {
+    const request = record.delivery?.request ?? record.lastWake
+    return this.workerLifecycleWorker(record) && !record.businessTransferred && !record.stopped && !record.released
+      && !record.completedRound && !record.stopIntent && !record.stopUnknown
+      && (!request || record.gitSettledWakeId !== request.id)
+      && !!this.native.get(record.identity.workId, record.identity.executionId)
+  }
+  private startWorkerLifecycle(record: RoleRecord): RoleRecord {
+    return this.workerLifecycleEnabled() && this.workerLifecycleWorker(record) && !this.workerLifecycleStarted(record)
+      ? { ...record, workerLifecycle: { startedAt: Date.now() } } : record
+  }
+  private clearWorkerLifecycle(workId: string): void {
+    const current = this.workerLifecycleTimers?.get(workId)
+    if (!current) return
+    clearTimeout(current.timer)
+    this.workerLifecycleTimers!.delete(workId)
+  }
+  private syncWorkerLifecycle(record: RoleRecord): void {
+    const { workId, executionId } = record.identity
+    if (this.closed || !this.workerLifecycleEnabled() || !this.workerLifecycleStarted(record)
+      || !this.workerLifecycleExecutionActive(record)) {
+      this.clearWorkerLifecycle(workId)
+      return
+    }
+    const soft = this.workerLifecycleLimit(this.config.workerSoftLimitMinutes)
+    const hard = this.workerLifecycleLimit(this.config.workerHardLimitMinutes)
+    const signature = JSON.stringify([executionId, record.workerLifecycle.startedAt, soft, hard, record.workerLifecycle.softNotified === true])
+    if (this.workerLifecycleTimers?.get(workId)?.signature === signature) return
+    this.clearWorkerLifecycle(workId)
+    const deadlines = [
+      ...(soft !== undefined && !record.workerLifecycle.softNotified ? [record.workerLifecycle.startedAt + soft * 60_000] : []),
+      ...(hard !== undefined ? [record.workerLifecycle.startedAt + hard * 60_000] : []),
+    ]
+    if (!deadlines.length) return
+    const delay = Math.max(0, Math.min(Math.min(...deadlines) - Date.now(), 2_147_483_647))
+    const timer = setTimeout(() => {
+      const scheduled = this.workerLifecycleTimers?.get(workId)
+      if (!scheduled || scheduled.executionId !== executionId || scheduled.signature !== signature) return
+      this.workerLifecycleTimers!.delete(workId)
+      this.startMaintenance('worker-lifecycle:' + executionId,
+        () => this.workerLifecycleBoundary(workId, executionId, record.workerLifecycle!.startedAt),
+        { identity: record.identity, stage: 'worker-lifecycle' })
+    }, delay)
+    timer.unref()
+    ;(this.workerLifecycleTimers ??= new Map()).set(workId, { executionId, signature, timer })
+  }
+  private async workerLifecycleBoundary(workId: string, executionId: string, startedAt: number): Promise<void> {
+    let pump = false
+    try {
+      await this.serialWork(workId, async () => {
+        let record = this.roleRecords.get(workId)
+        try {
+          if (!record || record.identity.executionId !== executionId || record.workerLifecycle?.startedAt !== startedAt
+            || !this.workerLifecycleExecutionActive(record)) return
+          const now = Date.now(), soft = this.workerLifecycleLimit(this.config.workerSoftLimitMinutes)
+          const hard = this.workerLifecycleLimit(this.config.workerHardLimitMinutes)
+          if (hard !== undefined && now >= startedAt + hard * 60_000) {
+            if (await this.controls.execution(record.identity) || !await this.memberContinuationEligible(record)) return
+            record = this.roleRecords.get(workId)
+            if (!record || record.identity.executionId !== executionId || record.workerLifecycle?.startedAt !== startedAt
+              || !this.workerLifecycleExecutionActive(record)) return
+            const currentHard = this.workerLifecycleLimit(this.config.workerHardLimitMinutes)
+            if (currentHard === undefined || Date.now() < startedAt + currentHard * 60_000) return
+            const stopped = await this.stopOwnedRecord(record, undefined, false, true)
+            if (stopped.status === 'superseded') return
+            record = this.roleRecords.get(workId)
+            if (!record || record.identity.executionId !== executionId || record.businessTransferred || record.released) return
+            if (stopped.status === 'unconfirmed') {
+              await this.saveRole({ ...record, stopUnknown: stopped })
+              throw new Error(stopped.reason)
+            }
+            if (!record.stopped) await this.saveRole({ ...record, stopped: true, stopUnknown: undefined })
+            record = this.roleRecords.get(workId)
+            if (!record || record.identity.executionId !== executionId || record.businessTransferred || !record.stopped || record.released) return
+            pump = !!await this.arrangeNativeContinuation(record, {
+              kind: 'worker-hard-lifecycle-handoff',
+              facts: `The Worker hard lifecycle limit of ${currentHard} minutes was reached. The Host confirmed the prior Worker stopped; continue the same responsibility from its contract, saved notes, reply, handoff and records without repeating committed effects.`
+            }, undefined, 'worker-hard-limit:' + executionId + ':' + startedAt)
+            return
+          }
+          if (soft !== undefined && !record.workerLifecycle?.softNotified && now >= startedAt + soft * 60_000) {
+            const notified = { ...record, workerLifecycle: { ...record.workerLifecycle, softNotified: true as const } }
+            this.roleRecords.set(workId, notified)
+            try {
+              const agent = this.native.get(workId, executionId)
+              if (agent) await agent.send(
+                `Worker soft lifecycle limit (${soft} minutes) reached. Begin orderly closeout now. If work remains, preserve progress, necessary context, evidence, remaining steps and risks, then use the existing Worker-to-Worker relay. If finishing directly is the better outcome, complete and deliver to Planner instead. This is advisory and does not forcibly stop this execution.`,
+                'dss-worker-soft-limit:' + executionId + ':' + startedAt, 'steer', 'deepseek-servant')
+            } finally {
+              await this.saveRole(notified)
+              record = this.roleRecords.get(workId) ?? notified
+            }
+          }
+        } finally {
+          const current = this.roleRecords.get(workId)
+          if (current?.identity.executionId === executionId && current.workerLifecycle?.startedAt === startedAt)
+            this.syncWorkerLifecycle(current)
+        }
+      })
+    } finally { if (pump && !this.closed) this.startOwnedPump() }
   }
   /** A successful local write schedules metadata refresh without delaying its
    * caller or waking any Agent. Native invalidation follows cache replacement. */
@@ -8173,6 +8347,8 @@ executionId: binding.executionId, run: persistContext,
   }
   private async disposeOwned(forStorageMove: boolean): Promise<void> {
     this.closed = true
+    for (const lifecycle of this.workerLifecycleTimers?.values() ?? []) clearTimeout(lifecycle.timer)
+    this.workerLifecycleTimers?.clear()
     this.localWakeAdmissions.clear(); this.reportedAdmissionDiagnostics.clear()
     const skillCacheClosed = this.skillCacheRefresh?.close()
     this.cleaner.close(); this.cleanupResidues.clear()

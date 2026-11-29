@@ -47,6 +47,11 @@ DSS 是独立安装的社区插件，使用 [DeepSeek Harness（DSH）](https://
 
 [完整更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.6.md) · [复杂任务与压力验收](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.6-complex-acceptance.md) · [下载 0.5.6](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.6)
 
+## 0.6.0 开发分支
+
+- **按角色选择后台模型**：可分别设置 Organizer、Planner、Worker、Recorder 和 Helper；未单独指定时跟随前台模型。
+- **Worker 生命周期管理**：软上限到达后，Worker 会整理进展并准备 W2W 交接，也可根据任务情况直接完成并交付 Planner；硬上限到达后，Host 会接管当前 Worker 并进行 W2W 交接。两项均可留空不启用。
+
 ## 0.5.5 的改进
 
 - **取消运行时锁版**：继续使用 DSH 原生文件夹浏览组件，DSS 不再指定该组件的版本。

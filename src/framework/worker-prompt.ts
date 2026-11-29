@@ -1,4 +1,18 @@
 import { questionNoteInstruction } from './question-note-prompt.js'
+
+export function workerLifecyclePrompt(softMinutes?: number, hardMinutes?: number): string | undefined {
+  if (softMinutes === undefined && hardMinutes === undefined) return undefined
+  const lines = ['# Worker lifecycle']
+  if (softMinutes !== undefined) lines.push(
+    `Soft limit: ${softMinutes} minutes. This is an advisory handoff boundary, not a forced stop. At the limit, prepare an orderly Worker-to-Worker handoff. If work remains, preserve completed work, necessary context, evidence, remaining steps and risks, then prefer the existing dss_worker_relay path. If the actual situation favors finishing directly, you may instead complete the work and use dss_worker_deliver to return it to Planner.`,
+  )
+  if (hardMinutes !== undefined) lines.push(
+    `Hard limit: ${hardMinutes} minutes. At the limit, the Host forcibly takes over and continues the unfinished responsibility through Worker-to-Worker handoff from the progress you have saved.`,
+  )
+  lines.push('Worker lifecycle limits are separate from Host inactivity observation and are not reset by dss_reset_observation.')
+  return lines.join('\n')
+}
+
 /** DSS-owned Worker instructions, self-contained rather than the all-role runtime AGENTS block.
  * Native preset, project AGENTS.md, tool permissions and user instructions remain separate and intact.
  */
