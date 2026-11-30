@@ -34,7 +34,7 @@ class ResidentHelper {
   private pending = new Map<number, Pending>()
   private counter = 0
   private failure?: GitBackendError
-  private incoming = Buffer.alloc(0)
+  private incoming: Buffer<ArrayBufferLike> = Buffer.alloc(0)
   private outbound: Packet[] = []
   private pumping = false
   private handles = 0
@@ -116,7 +116,7 @@ class ResidentHelper {
   }
   private receive(chunk: Buffer): void {
     if (this.failure) return
-    this.incoming = Buffer.concat([this.incoming, chunk])
+    this.incoming = this.incoming.length ? Buffer.concat([this.incoming, chunk]) : chunk
     try {
       while (this.incoming.length >= HEADER_BYTES) {
         const kind = this.incoming[0]!, identity = this.incoming.readBigUInt64BE(1), size = this.incoming.readUInt32BE(9)
@@ -132,7 +132,8 @@ class ResidentHelper {
         } else if (kind === JSON_PART || kind === JSON_END) {
           pending.json.push(Buffer.from(body))
           if (kind !== JSON_END) continue
-          const response = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(pending.json)))
+          const json = pending.json.length === 1 ? pending.json[0]! : Buffer.concat(pending.json)
+          const response = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(json))
           pending.json = []
           if (response.bytes !== undefined) {
             if (!Number.isSafeInteger(response.bytes) || response.bytes < 0 || pending.body) throw new Error('Invalid byte result')
@@ -281,9 +282,9 @@ export class DulwichGitBackend implements GitObjectBackend {
   async storageBytes(): Promise<number> { return await this.call({ op: 'storageBytes' }) as number }
   async replacement(roots: readonly { head: string; tree?: string }[], signal: AbortSignal, retainedBlobIds?: ReadonlySet<string>) {
     const result = await this.call({ op: 'replacement', roots, blobs: [...retainedBlobIds ?? []] }, signal) as {
-      store: number; objects: number; packBytes: number; rawBytes: number; roots: { head: string; tree: string }[]
+      store: number; rawBytes: number; roots: { head: string; tree: string }[]
     }
-    return { ...result, transport: new DulwichGitBackend({}, { helper: this.helper, store: result.store }) }
+    return { transport: new DulwichGitBackend({}, { helper: this.helper, store: result.store }), rawBytes: result.rawBytes, roots: result.roots }
   }
   async release(): Promise<void> {
     if (this.closed) return

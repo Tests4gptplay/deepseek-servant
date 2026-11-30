@@ -1,7 +1,10 @@
 {
   "name": "deepseek-servant",
-  "version": "0.5.5",
+  "version": "0.5.6",
   "description": "DeepSeek Harness Local/Git 协作助理：原生六角色执行、持久会话、任务恢复与成果归档。",
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "main": "lib/host.js",
   "exports": {
@@ -23,6 +26,9 @@
     "LICENSE",
     "NOTICE",
     "./README.md",
+    "CHANGELOG.md",
+    "docs/releases/0.5.6.md",
+    "docs/releases/0.5.6.en.md",
     "README.en.md",
     "SPONSOR.md",
     "PRIVATE_GIT.md",
@@ -48,7 +54,6 @@
     "docs/MEMORY_GIT.md",
     "docs/ATTACHMENTS.md",
     "python/requirements.txt",
-    "python/SHA256SUMS",
     "python/licenses/Dulwich-COPYING",
     "python/licenses/urllib3-LICENSE.txt",
     "upgrades/g09-skills-once.json",

@@ -4,7 +4,7 @@
 
 围绕长期任务协调规划、执行与成果评价，保存进展、成果和经验，支持后续接续与方法调整。
 
-[安装与使用](#安装与使用) · [0.5.5 正式发布](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.5) · [0.5.2 更新说明](docs/releases/0.5.2.md) · [0.5.1 更新说明](docs/releases/0.5.1.md) · [0.5.0／0.5.1 对比测试](docs/testing/0.5.1.md) · [English](https://github.com/Tests4gptplay/deepseek-servant/blob/main/README.en.md)
+[安装与使用](#安装与使用) · [0.5.6 正式发布](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.6) · [0.5.6 更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.6.md) · [0.5.2 更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.2.md) · [0.5.1 更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.1.md) · [0.5.0／0.5.1 对比测试](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.1.md) · [English](https://github.com/Tests4gptplay/deepseek-servant/blob/main/README.en.md)
 
 <p align="center">
 <img src="https://raw.githubusercontent.com/Tests4gptplay/deepseek-servant/v0.3.0/docs/images/deepseek-servant-maids-duo.webp" width="480" alt="DeepSeek Servant 短裙与长裙女仆角色设计">
@@ -36,7 +36,16 @@ DSS 是独立安装的社区插件，使用 [DeepSeek Harness（DSH）](https://
 
 试用时需配置专用私有仓库，并确认参与者的访问权限。
 
-[操作指南](https://github.com/Tests4gptplay/deepseek-servant/blob/main/PRIVATE_GIT.md) · [已测场景与限制](docs/testing/0.5.0.md)
+[操作指南](https://github.com/Tests4gptplay/deepseek-servant/blob/main/PRIVATE_GIT.md) · [已测场景与限制](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.0.md)
+
+## 0.5.6 的改进
+
+- **记录管理**：直接清理归档根目录，工作清单与缓存、心跳记录分类管理；新增「清理全部」。
+- **任务与界面响应**：复用任务视图，优化归档投影，合并 Local/Git 重复查询和精确路径读取。
+- **后台角色接续**：改善席位恢复与角色继续执行，保留原任务及已有进展。
+- **代码与分发**：清理未引用的旧实现，统一公开包元数据和发布流程。
+
+[完整更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.6.md) · [复杂任务与压力验收](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.6-complex-acceptance.md) · [下载 0.5.6](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.6)
 
 ## 0.5.5 的改进
 
@@ -56,14 +65,14 @@ DSS 是独立安装的社区插件，使用 [DeepSeek Harness（DSH）](https://
 - **新任务优先显示**：有创建时间的任务按时间从新到旧排列。
 - **原任务接续**：执行轮次结束却没有有效交接时，针对原任务排查；Worker 换人时沿用原工作线的席位，从已有进度继续。
 
-[完整更新说明](docs/releases/0.5.2.md) · [增量验收](docs/testing/0.5.2.md)
+[完整更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.2.md) · [增量验收](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.2.md)
 
 ## 0.5.1 的改进
 
 - 优化前台响应、后台协作及归档收尾，减少 Git 协作中的重复访问和推送冲突。
 - 修复连接状态指示，改善文件夹选择和记录搬迁；搬迁失败时可在设置页直接重试或放弃。
 
-[完整更新说明](docs/releases/0.5.1.md) · [测试环境与同场景对比](docs/testing/0.5.1.md)
+[完整更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.1.md) · [测试环境与同场景对比](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.1.md)
 
 ## 0.5.0 的改进
 
@@ -73,17 +82,17 @@ DSS 是独立安装的社区插件，使用 [DeepSeek Harness（DSH）](https://
 - **实验性远程作业**：完善 DSS-cah 的数据读写和状态更新。
 - **Windows 启动兼容性**：默认 Python 不可用时，利用已有的可用环境恢复启动。
 
-[完整更新说明 →](docs/releases/0.5.0.md) · [实验结果与计时口径 →](docs/testing/0.5.0.md)
+[完整更新说明 →](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.0.md) · [实验结果与计时口径 →](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.0.md)
 
 ## 安装与使用
 
 在 DSH 中打开 **插件 → 添加插件**，输入：
 
 ```text
-github:Tests4gptplay/deepseek-servant#v0.5.5
+github:Tests4gptplay/deepseek-servant#v0.5.6
 ```
 
-也可下载正式发布页的 TGZ。通过 npm 安装时，在同一输入框填写 `deepseek-servant`。0.5.5 已发布到 npm：[deepseek-servant](https://www.npmjs.com/package/deepseek-servant/v/0.5.5) · [@tests4gptplay/deepseek-servant](https://www.npmjs.com/package/@tests4gptplay/deepseek-servant/v/0.5.5)。
+也可下载 [0.5.6 正式发行页](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.6) 中的 `deepseek-servant-0.5.6.tgz`。npm 安装时，在同一输入框填写 `deepseek-servant` 或 `@tests4gptplay/deepseek-servant`，对应可用版本见 [deepseek-servant](https://www.npmjs.com/package/deepseek-servant) · [@tests4gptplay/deepseek-servant](https://www.npmjs.com/package/@tests4gptplay/deepseek-servant)。
 
 ### 第一次使用
 
@@ -92,7 +101,7 @@ github:Tests4gptplay/deepseek-servant#v0.5.5
 3. 在任务页查看进度、结果和需要补充的信息；继续交流、调整目标，或按需暂停、继续和取消。
 4. 使用 DSS-cah 进行远程作业时，按操作指南连接仓库。
 
-[Desktop / Web 安装与升级](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/INSTALLATION.md) · [使用指南](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/USAGE.md) · [下载 0.5.5](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.5)
+[Desktop / Web 安装与升级](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/INSTALLATION.md) · [使用指南](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/USAGE.md) · [下载 0.5.6](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.6)
 
 ### 环境与依赖
 
@@ -100,13 +109,13 @@ Python 解释器使用 DSH 配置或环境中已有版本。Node 依赖由 DSH �
 
 Git 能力使用开源项目 **Dulwich**。Dulwich **1.2.21** 与 urllib3 **2.8.0** 随包提供，分别按 Apache-2.0 和 MIT 许可分发；随包第三方组件保留各自的版权及许可声明，详见[第三方声明](THIRD_PARTY_NOTICES.md)。Python 低于 3.12 时另需满足 `typing_extensions` 条件依赖。
 
-已测环境与覆盖范围见[测试记录](docs/testing/0.5.1.md)。
+已测环境与覆盖范围见[0.5.6 复杂任务与压力验收](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.6-complex-acceptance.md)。
 
 ## 记录与数据管理
 
 任务、工作记忆、知识、完整对话和历史档案保存在所选记录位置。可通过 **Servant 记录管理**迁移记录，迁移不改变任务工作区。
 
-记录统计和分类清理用于区分任务历史、聊天、工作规划随记等内容。清理前请确认所选类别。DSH 自身的会话日志仍由宿主设置管理。
+记录统计与分类清理覆盖任务历史、聊天、工作清单与缓存、归档、调试记录等内容；「清理全部」同时处理相应类别和心跳目录。清理前确认所选范围，技能、知识、DSH 自身的会话日志及用户工作区保持原有管理方式。
 
 [数据保留与清理](https://github.com/Tests4gptplay/deepseek-servant/blob/main/RETENTION.md)
 
@@ -130,9 +139,9 @@ DeepSeek 于 2026-10-31 公开的 [Super-agent 研究原型](https://github.com/
 
 ## 验证与进一步了解
 
-0.5.2 的长跑记录与新版的席位回归分开统计，详见[0.5.2 测试记录](docs/testing/0.5.2.md)和[0.5.5 版本说明](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.5)。历史资料按版本单独列出。
+0.5.6 的复杂任务部署、并发压力与重启验收见[本版测试记录](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.6-complex-acceptance.md)。0.5.2 的长线实测与各版本的专项验收按实际运行版本单独列出。
 
-- [0.5.0 更新说明](docs/releases/0.5.0.md)
+- [0.5.0 更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.0.md)
 - [使用指南](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/USAGE.md)
 - [实现与验证记录](https://github.com/Tests4gptplay/deepseek-servant/blob/main/IMPLEMENTATION.md)
 - [0.4.1 公开验证资料](https://github.com/Tests4gptplay/deepseek-servant/blob/d28a4d8538abc966608761bcfd60d568dec11cc9/docs/testing/EVIDENCE.md)
@@ -156,13 +165,13 @@ DeepSeek 于 2026-10-31 公开的 [Super-agent 研究原型](https://github.com/
 
 制作与记录持续推进同一轮游戏任务。整轮 **94 小时 35 分 31 秒**；较早的现场核查见到同一宿主约 **29 小时 30 分钟未重启**，原任务仍有新产出。云环境回滚后沿原任务接续，最后正常交付并归档。
 
-**[Dot 轮报告与实机截图](docs/testing/0.5.2/dot-long-run/README.md)**
+**[Dot 轮报告与实机截图](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.2/dot-long-run/README.md)**
 
 #### Work 轮：跨中断的接续与纠偏
 
 以网页游戏制作为负载，观察 DSS 在环境和模型中断后能否续做同一个任务。整轮历时 **41 小时 46 分 42 秒**，包含等待和恢复；原规划者实际读到 **71 次**成果交接。报告逐项区分了外部中断、DSS 内部卡点和人工介入。
 
-[阅读完整测试报告](docs/testing/0.5.2/work-long-run/REPORT.md) · [时间轴与证据索引](docs/testing/0.5.2/work-long-run/README.md)
+[阅读完整测试报告](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.2/work-long-run/REPORT.md) · [时间轴与证据索引](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.2/work-long-run/README.md)
 
 ## 来源与开源许可
 

@@ -3,7 +3,7 @@ import { lstat, mkdir } from 'node:fs/promises'
 import { canonicalLocalLocation } from './local-location.js'
 import { LocalRecordFiles, type LocalCaptureSource, type LocalRecordFingerprint, type LocalRecordUpdate, type LocalRecordReplacement, type PreparedLocalReport, type PreparedLocalAppend } from './local-record-files.js'
 export { LocalTaskRecordParentMissing } from './local-record-files.js'
-import { matchesFileSelection, fileSelectionKey } from './file-list-selection.js'
+import { compileFileSelection, fileSelectionKey } from './file-list-selection.js'
 import { observedFileBytes, observedFileList, fileReadFingerprint } from './file-read-observation.js'
 import { directoryPrefix, filePath, validateChanges, type FileChange, type FileCommitOptions,
   type FileEntry, type FileListSelection, type FileReadPlan, type FileReceipt, type FilesSnapshot, type FilesStore } from './transactions.js'
@@ -100,13 +100,14 @@ export class PhysicalLocalFiles implements FilesStore {
     return this.own(async () => {
       this.view(snapshot)
       const logical = directoryPrefix(prefix), selected = selection && structuredClone(selection)
+      const matchesSelected = compileFileSelection(selected)
+      const matchesArchive = selected?.archiveScope ? compileFileSelection({ archiveScope: selected.archiveScope }) : undefined
       // Archive children are skipped BEFORE recursion. A parent listing never
       // traverses an independent child's material merely to filter it afterward.
       const entries = await this.records.listMetadata(logical, recursive, selected?.archiveScope
-        ? path => matchesFileSelection(path, { archiveScope: selected.archiveScope }) : undefined,
-        !recursive && selected ? path => matchesFileSelection(path, selected) : undefined)
+        ? matchesArchive : undefined, !recursive && selected ? matchesSelected : undefined)
       this.view(snapshot)
-      const result = entries.filter(entry => matchesFileSelection(entry.path, selected))
+      const result = !recursive ? entries : entries.filter(entry => matchesSelected(entry.path))
       observedFileList(snapshot, recursive ? 'list' : 'directory', logical + fileSelectionKey(selected), result)
       return result
     })
@@ -116,10 +117,11 @@ export class PhysicalLocalFiles implements FilesStore {
   listDirectoryNames(snapshot: FilesSnapshot, prefix: string, selection?: FileListSelection): Promise<string[]> {
     return this.own(async () => {
       this.view(snapshot)
-      const logical = directoryPrefix(prefix)
-      const names = await this.records.listDirectoryNames(logical, selection ? path => matchesFileSelection(path, selection) : undefined)
+      const logical = directoryPrefix(prefix), selected = selection && structuredClone(selection)
+      const matchesSelected = compileFileSelection(selected)
+      const names = await this.records.listDirectoryNames(logical, selected ? matchesSelected : undefined)
       this.view(snapshot)
-      fileReadFingerprint(snapshot, 'names:' + logical + fileSelectionKey(selection), JSON.stringify(names))
+      fileReadFingerprint(snapshot, 'names:' + logical + fileSelectionKey(selected), JSON.stringify(names))
       return names
     })
   }

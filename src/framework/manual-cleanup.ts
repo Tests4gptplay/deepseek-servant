@@ -1,3 +1,4 @@
+import { HEARTBEAT_RECORD_DIRECTORY, LEGACY_HEARTBEAT_RECORD_DIRECTORY } from './instances.js'
 import { helperDebugRoot, isHelperDebugRecord } from './helper-debug-path.js'
 import { PhysicalLocalFiles } from './physical-local-files.js'
 import { isHostRecoveryDebugPath } from './recovery-debug-record.js'
@@ -39,11 +40,26 @@ export interface ManualTaskCleanupPreview {
   bytes: number
   preservedPaths: string[]
 }
+type FileCleanupKind = 'planning' | 'debug' | 'archives' | 'heartbeats'
 export interface ManualFileCleanupPreview {
   id: string
-  kind: 'planning' | 'debug'
+  kind: FileCleanupKind
   files: Array<{ path: string; version: string; bytes: number }>
+  /** Fixed roots removed directly by the OS. Their children are intentionally
+   * not enumerated or copied into the confirmation payload. */
+  roots?: string[]
   bytes: number
+}
+export interface ManualAllCleanupPreview {
+  id: string
+  kind: 'all'
+  scope: string
+  tasks: ManualTaskCleanupPreview
+  conversation: ManualConversationCleanupPreview
+  planning: ManualFileCleanupPreview
+  debug: ManualFileCleanupPreview
+  archives: ManualFileCleanupPreview
+  heartbeats: ManualFileCleanupPreview
 }
 export interface ManualCleanupResult {
   cleared: true
@@ -53,7 +69,7 @@ export interface ManualCleanupResult {
   /** Already missing selected metadata; its old body location is unknown. */
   missingEntries?: string[]
 }
-type Kind = 'tasks' | 'conversation' | 'planning' | 'debug'
+type Kind = 'tasks' | 'conversation' | FileCleanupKind
 interface MigrationSelection { taskIds: string[]; oldIds: string[]; assistantIds: string[]; messagePaths: string[]; paths: string[]; signature: string }
 interface Target { path: string; version: string | null; action: 'delete' | 'empty' | 'index' | 'migration' | 'notification'; selections?: MigrationSelection[] }
 interface LegacySelection { manifestPath: string; oldId: string; taskId: string }
@@ -148,8 +164,10 @@ export class FrameworkManualCleanup {
       }
       const plan = await withSnapshot(files, async snapshot => {
         const candidates = await this.candidates(snapshot, false, new Set(preview.tasks.map(task => task.taskId))), selected: Candidate[] = []
+        const candidatesByTaskId = new Map<string, Candidate>()
+        for (const candidate of candidates) if (!candidatesByTaskId.has(candidate.taskId)) candidatesByTaskId.set(candidate.taskId, candidate)
         for (const expected of preview.tasks) {
-          const current = candidates.find(task => task.taskId === expected.taskId)
+          const current = candidatesByTaskId.get(expected.taskId)
           if (!current || current.signature !== expected.signature) throw new Error('Task cleanup preview changed; review the current records before clearing.')
           selected.push(current)
         }
@@ -199,10 +217,11 @@ export class FrameworkManualCleanup {
     for (const [taskId, expected] of Object.entries(plan.historyHashes ?? {})) {
       await files.update(taskHistoryPath(taskId), bytes => {
         if (bytes === undefined) throw new Error('Reviewed archived Task identity disappeared: ' + taskId)
-        const history = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as TaskHistoryIdentity
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+        const history = JSON.parse(text) as TaskHistoryIdentity
         if (history.taskId !== taskId || history.kind !== 'task-history') throw new Error('Reviewed archived Task identity differs: ' + taskId)
         if (history.historyCleared) return { value: undefined }
-        if (hash(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) !== expected) throw new Error('Reviewed archived Task identity changed: ' + taskId)
+        if (hash(text) !== expected) throw new Error('Reviewed archived Task identity changed: ' + taskId)
         const results = plan.preservedPaths.filter(path => history.resultPaths?.includes(path) || taskArchiveOwnsPath(history, path))
         return { value: undefined, content: json({ ...history, historyCleared: true, resultPaths: unique([...(history.resultPaths ?? []), ...results]) }) }
       })
@@ -230,13 +249,19 @@ export class FrameworkManualCleanup {
       for (const selection of target.selections ?? []) if (migrationSignature(manifest, selection) !== selection.signature)
         throw new Error('Reviewed migration cleanup selection changed: ' + target.path)
       const removed = new Set(plan.targets.filter(item => item.action === 'delete').map(item => item.path))
+      const taskIds = new Set(plan.taskIds)
       manifest.clearedTasks ??= []
+      const clearedByOldId = new Map<string, NonNullable<Migrated['clearedTasks']>[number]>()
+      for (const item of manifest.clearedTasks) if (!clearedByOldId.has(item.oldId)) clearedByOldId.set(item.oldId, item)
       for (const { oldId, taskId } of cleared) {
-        const prior = manifest.clearedTasks.find(item => item.oldId === oldId)
+        const prior = clearedByOldId.get(oldId)
         if (prior && prior.taskId !== taskId) throw new Error('Legacy cleanup identity differs from its retained receipt.')
-        if (!prior) manifest.clearedTasks.push({ oldId, taskId, preservedArtifacts: plan.preservedPaths.filter(path => path.startsWith(paths.archive(taskId) + '/')) })
+        if (!prior) {
+          const item = { oldId, taskId, preservedArtifacts: plan.preservedPaths.filter(path => path.startsWith(paths.archive(taskId) + '/')) }
+          manifest.clearedTasks.push(item); clearedByOldId.set(oldId, item)
+        }
       }
-      manifest.tasks = manifest.tasks.filter(task => !plan.taskIds.includes(task.taskId))
+      manifest.tasks = manifest.tasks.filter(task => !taskIds.has(task.taskId))
       manifest.records = manifest.records.filter(record => !removed.has(record.path))
       for (const [reference, destination] of Object.entries(manifest.references)) if (removed.has(destination)) {
         delete manifest.references[reference]; delete manifest.referenceHashes[reference]
@@ -313,11 +338,15 @@ export class FrameworkManualCleanup {
       if (plan.version !== 1 || plan.kind !== 'conversation' || plan.scope !== this.scope) throw new Error('Conversation cleanup plan belongs to another action.')
       if (plan.completed) return this.result(plan, { revision: snapshot.revision, replay: true })
       const index = await this.conversationIndex(snapshot)
+      const messagesByPath = new Map<string, MessageIndex['messages'][number]>()
+      for (const row of index.messages) if (!messagesByPath.has(row.path)) messagesByPath.set(row.path, row)
       for (const selected of plan.messagePaths) {
-        const current = index.messages.find(row => row.path === selected)
+        const current = messagesByPath.get(selected)
         if (current && plan.messageIds?.[selected] !== current.id) throw new Error('Selected conversation entry now belongs to another message.')
       }
       const ids = new Set(Object.values(plan.messageIds ?? {}))
+      const messagePaths = new Set(plan.messagePaths)
+      const processGroupIds = new Set(plan.processGroupIds ?? [])
       // Remove visible references before deleting their exact originals. These
       // are ordinary file operations, not a multi-file atomic snapshot.
       await files.update(this.conversation.contextPath, bytes => {
@@ -326,8 +355,8 @@ export class FrameworkManualCleanup {
         return { value: undefined, ...(json(previous) !== json(next) ? { content: json(next) } : {}) }
       })
       await files.replace(this.conversation.indexPath, json({ ...index,
-        messages: index.messages.filter(row => !plan!.messagePaths.includes(row.path)),
-        ...(index.processGroups ? { processGroups: index.processGroups.filter(group => !(plan!.processGroupIds ?? []).includes(group.id)) } : {}) }))
+        messages: index.messages.filter(row => !messagePaths.has(row.path)),
+        ...(index.processGroups ? { processGroups: index.processGroups.filter(group => !processGroupIds.has(group.id)) } : {}) }))
       for (const target of plan.targets) {
         if (target.action === 'notification') {
           if (target.version) await files.deleteObserved(target.path, target.version)
@@ -357,24 +386,39 @@ export class FrameworkManualCleanup {
     const index = await this.conversationIndex(snapshot)
     const reviewed = new Set(preview.messageIds.map(row => row.id))
     const firstLaterUser = index.messages.findIndex(row => row.role === 'user' && !reviewed.has(row.id))
+    const messageIndexes = new Map<string, number>()
+    for (let at = 0; at < index.messages.length; at++) {
+      const id = index.messages[at]!.id
+      if (!messageIndexes.has(id)) messageIndexes.set(id, at)
+    }
     const selected = capturedMessageIds.filter(id => {
-      const at = index.messages.findIndex(row => row.id === id)
-      if (at < 0) throw new Error('Confirmed old Foreground capture is absent from this conversation.')
+      const at = messageIndexes.get(id)
+      if (at === undefined) throw new Error('Confirmed old Foreground capture is absent from this conversation.')
       const row = index.messages[at]!
       return row.role === 'assistant' && (row.replyTo ? reviewed.has(row.replyTo) : firstLaterUser < 0 || at < firstLaterUser)
     })
     const selectedIds = new Set(selected)
-    const processGroupIds = (index.processGroups ?? []).filter(group => capturedProcessGroupIds.includes(group.id)
+    const capturedGroups = new Set(capturedProcessGroupIds)
+    const processGroupIds = (index.processGroups ?? []).filter(group => capturedGroups.has(group.id)
       && (group.beforeMessageId ? selectedIds.has(group.beforeMessageId)
         : !!group.afterMessageId && reviewed.has(group.afterMessageId))).map(group => group.id)
     return { messageIds: selected, processGroupIds }
   }
   private async physicalConversationPlan(snapshot: FilesSnapshot, capturedMessageIds?: readonly string[], capturedProcessGroupIds?: readonly string[], preview?: ManualConversationCleanupPreview): Promise<Plan> {
     const index = await this.conversationIndex(snapshot)
-    const selected = preview ? index.messages.filter(row => preview.messageIds.some(item => item.id === row.id && item.path === row.path))
-      : capturedMessageIds === undefined ? index.messages : index.messages.filter(row => capturedMessageIds.includes(row.id))
-    if (capturedMessageIds?.some(id => !selected.some(row => row.id === id))) throw new Error('Confirmed old Foreground capture is absent from this conversation.')
-    if (capturedProcessGroupIds?.some(id => !index.processGroups?.some(group => group.id === id))) throw new Error('Confirmed old Foreground process group is absent from this conversation.')
+    const reviewedMessages = new Map<string, Set<string>>()
+    for (const item of preview?.messageIds ?? []) {
+      let itemPaths = reviewedMessages.get(item.id)
+      if (!itemPaths) reviewedMessages.set(item.id, itemPaths = new Set())
+      itemPaths.add(item.path)
+    }
+    const capturedMessages = capturedMessageIds === undefined ? undefined : new Set(capturedMessageIds)
+    const selected = preview ? index.messages.filter(row => reviewedMessages.get(row.id)?.has(row.path))
+      : capturedMessages === undefined ? index.messages : index.messages.filter(row => capturedMessages.has(row.id))
+    const selectedIds = new Set(selected.map(row => row.id))
+    if (capturedMessageIds?.some(id => !selectedIds.has(id))) throw new Error('Confirmed old Foreground capture is absent from this conversation.')
+    const indexedProcessGroups = new Set((index.processGroups ?? []).map(group => group.id))
+    if (capturedProcessGroupIds?.some(id => !indexedProcessGroups.has(id))) throw new Error('Confirmed old Foreground process group is absent from this conversation.')
     const targets: Target[] = [], messagePaths: string[] = [], messageIds: Record<string, string> = {}, missingEntries: string[] = []
     const selectedPaths = new Set(selected.map(row => row.path)), sharedBodies = new Set<string>()
     // Exact index references, not a directory scan, establish whether another
@@ -423,10 +467,51 @@ export class FrameworkManualCleanup {
         if (version) targets.push({ path: row.notification, version, action: 'notification' })
       }
     }
-    const processGroupIds = (index.processGroups ?? []).filter(group => preview ? preview.processGroupIds.includes(group.id)
-      : capturedMessageIds === undefined || capturedProcessGroupIds?.includes(group.id)
-      || group.beforeMessageId !== undefined && capturedMessageIds.includes(group.beforeMessageId)).map(group => group.id)
+    const reviewedProcessGroups = preview ? new Set(preview.processGroupIds) : undefined
+    const capturedProcessGroups = capturedProcessGroupIds === undefined ? undefined : new Set(capturedProcessGroupIds)
+    const processGroupIds = (index.processGroups ?? []).filter(group => preview ? reviewedProcessGroups!.has(group.id)
+      : capturedMessageIds === undefined || capturedProcessGroups?.has(group.id)
+      || group.beforeMessageId !== undefined && capturedMessages!.has(group.beforeMessageId)).map(group => group.id)
     return { version: 1, kind: 'conversation', scope: this.scope, targets: mergeTargets(targets), taskIds: [], messagePaths, messageIds, processGroupIds, preservedPaths: unique(preservedPaths), ...(missingEntries.length ? { missingEntries } : {}) }
+  }
+  async previewAll(): Promise<ManualAllCleanupPreview> {
+    this.local()
+    const tasks = await this.previewTasks()
+    const conversation = await this.previewConversation()
+    const planning = await this.previewFiles('planning')
+    const debug = await this.previewFiles('debug')
+    const archives = await this.previewFiles('archives')
+    const heartbeats = await this.previewFiles('heartbeats')
+    const selection = { kind: 'all' as const, scope: this.scope, tasks, conversation, planning, debug, archives, heartbeats }
+    return { id: this.allPreviewId(selection), ...selection }
+  }
+  async clearAll(commandId: string, preview: ManualAllCleanupPreview, confirmation: 'clear-all-records', signal?: AbortSignal): Promise<ManualCleanupResult> {
+    signal?.throwIfAborted()
+    this.local(); this.confirm(commandId, confirmation, 'clear-all-records')
+    if (!preview || preview.kind !== 'all' || preview.scope !== this.scope || preview.id !== this.allPreviewId(preview))
+      throw new Error('Clear all requires its exact reviewed selection.')
+    const child = (kind: string) => commandId + ':all:' + kind
+    const tasks = await this.clearTasks(child('tasks'), preview.tasks, 'clear-ended-task-records')
+    for (const task of preview.tasks.tasks) await this.lifecycle.prepareTaskCleanup(task.taskId)
+    const results = [
+      tasks,
+      await this.clearConversation(child('conversation'), 'clear-foreground-conversation', preview.conversation),
+      await this.clearPlanning(child('planning'), 'clear-work-planning-notes', preview.planning, signal),
+      await this.clearDebug(child('debug'), preview.debug, 'clear-debug-records', signal),
+      await this.clearArchives(child('archives'), preview.archives, 'clear-task-archives', signal),
+      await this.clearHeartbeats(child('heartbeats'), preview.heartbeats, 'clear-heartbeat-records', signal),
+    ]
+    const removedRoots = [...(preview.archives.roots ?? []), ...(preview.heartbeats.roots ?? [])]
+    const preservedPaths = unique(results.flatMap(result => result.preservedPaths)).filter(path =>
+      !removedRoots.some(root => path === root.slice(0, -1) || path.startsWith(root)))
+    const missingEntries = unique(results.flatMap(result => result.missingEntries ?? []))
+    return { cleared: true,
+      receipt: { revision: await withSnapshot(this.files, async snapshot => snapshot.revision), replay: results.every(result => result.receipt.replay) },
+      deletedPaths: unique(results.flatMap(result => result.deletedPaths)), preservedPaths,
+      ...(missingEntries.length ? { missingEntries } : {}) }
+  }
+  private allPreviewId(preview: Omit<ManualAllCleanupPreview, 'id'>): string {
+    return hash(json([this.scope, 'all', preview.tasks, preview.conversation, preview.planning, preview.debug, preview.archives, preview.heartbeats]))
   }
   async clearPlanning(commandId: string, confirmation: 'clear-work-planning-notes', preview?: ManualFileCleanupPreview, signal?: AbortSignal): Promise<ManualCleanupResult> {
     signal?.throwIfAborted()
@@ -435,28 +520,43 @@ export class FrameworkManualCleanup {
     if (!preview) throw new Error('Review the current List and Cache before clearing.')
     return this.clearPhysicalFiles(this.local(), commandId, 'planning', confirmation, preview, signal)
   }
-  /** Existing confirmation preview: only the two Foreground files, or permanent Helper
-   * records. The explicit user preview walks that directory only, never Task data. */
-  async previewFiles(kind: 'planning' | 'debug'): Promise<ManualFileCleanupPreview> {
+  /** Only the Local file category explicitly selected by the user. Fixed
+   * directory clears return their roots without inspecting any children. */
+  async previewFiles(kind: FileCleanupKind): Promise<ManualFileCleanupPreview> {
     this.local()
-    if (kind !== 'planning' && kind !== 'debug') throw new Error('Invalid manual file cleanup kind.')
+    if (kind !== 'planning' && kind !== 'debug' && kind !== 'archives' && kind !== 'heartbeats') throw new Error('Invalid manual file cleanup kind.')
+    const roots = this.fixedRoots(kind)
+    if (roots.length) return this.fileSelection(kind, [], roots)
     if (kind === 'planning') await this.conversation.prepare()
     return withSnapshot(this.files, async snapshot => {
       const entries = kind === 'planning'
         ? (await this.files.listDirectory(snapshot, this.conversation.foregroundRoot + '/')).filter(entry => this.ownsFile(kind, entry.path))
         : (await Promise.all([this.files.listDirectory(snapshot, 'debug/'), this.files.listDirectory(snapshot, 'debug/helper-reports/'), this.files.list(snapshot, helperDebugRoot)])).flat().filter(entry => this.ownsFile(kind, entry.path))
-      const files = entries.map(({ path, version, bytes }) => ({ path, version, bytes: bytes ?? 0 })).sort((a, b) => a.path.localeCompare(b.path))
-      return { id: hash(json([this.scope, kind, files])), kind, files, bytes: files.reduce((sum, file) => sum + file.bytes, 0) }
+      return this.fileSelection(kind, entries.map(({ path, version, bytes }) => ({ path, version, bytes: bytes ?? 0 })))
     })
   }
-  private ownsFile(kind: 'planning' | 'debug', path: string): boolean {
-    filePath(path)
-    return kind === 'planning' ? ['Foreground_List.md', 'Foreground_Cache.md'].some(name => path === this.conversation.foregroundRoot + '/' + name)
-      : isHelperDebugRecord(path) || /^debug\/\d{4}-\d{2}-\d{2}\.md$/.test(path) || isHostRecoveryDebugPath(path) || /^debug\/helper-reports\/[^/]+\.md$/.test(path)
+  private fileSelection(kind: FileCleanupKind, files: ManualFileCleanupPreview['files'], roots: string[] = []): ManualFileCleanupPreview {
+    const selected = [...files].sort((a, b) => a.path.localeCompare(b.path))
+    return { id: hash(json([this.scope, kind, roots, selected])), kind, files: selected,
+      ...(roots.length ? { roots } : {}), bytes: selected.reduce((sum, file) => sum + file.bytes, 0) }
   }
-  private filePreview(kind: 'planning' | 'debug', preview: ManualFileCleanupPreview): void {
-    if (!preview || preview.kind !== kind || !Array.isArray(preview.files)
-      || preview.id !== hash(json([this.scope, kind, preview.files])) || new Set(preview.files.map(file => file.path)).size !== preview.files.length
+  private ownsFile(kind: FileCleanupKind, path: string): boolean {
+    filePath(path)
+    if (kind === 'planning') return ['Foreground_List.md', 'Foreground_Cache.md'].some(name => path === this.conversation.foregroundRoot + '/' + name)
+    if (kind === 'debug') return isHelperDebugRecord(path) || /^debug\/\d{4}-\d{2}-\d{2}\.md$/.test(path)
+      || isHostRecoveryDebugPath(path) || /^debug\/helper-reports\/[^/]+\.md$/.test(path)
+    return false
+  }
+  private fixedRoots(kind: FileCleanupKind): string[] {
+    return kind === 'archives' ? ['archives/']
+      : kind === 'heartbeats' ? [HEARTBEAT_RECORD_DIRECTORY, LEGACY_HEARTBEAT_RECORD_DIRECTORY] : []
+  }
+  private filePreview(kind: FileCleanupKind, preview: ManualFileCleanupPreview): void {
+    const roots = preview?.roots ?? []
+    if (!preview || preview.kind !== kind || !Array.isArray(preview.files) || !Array.isArray(roots)
+      || preview.id !== hash(json([this.scope, kind, roots, preview.files]))
+      || new Set(preview.files.map(file => file.path)).size !== preview.files.length
+      || json(roots) !== json(this.fixedRoots(kind))
       || preview.files.some(file => !this.ownsFile(kind, file.path) || typeof file.version !== 'string' || !file.version))
       throw new Error('Manual cleanup requires its exact reviewed file selection.')
   }
@@ -465,7 +565,17 @@ export class FrameworkManualCleanup {
     this.local(); this.confirm(commandId, confirmation, 'clear-debug-records'); this.filePreview('debug', preview)
     return this.clearPhysicalFiles(this.local(), commandId, 'debug', confirmation, preview, signal)
   }
-  private async clearPhysicalFiles(files: PhysicalLocalFiles, commandId: string, kind: 'planning' | 'debug', confirmation: string,
+  async clearArchives(commandId: string, preview: ManualFileCleanupPreview, confirmation: 'clear-task-archives', signal?: AbortSignal): Promise<ManualCleanupResult> {
+    signal?.throwIfAborted()
+    this.local(); this.confirm(commandId, confirmation, 'clear-task-archives')
+    return this.clearPhysicalFiles(this.local(), commandId, 'archives', confirmation, preview, signal)
+  }
+  private async clearHeartbeats(commandId: string, preview: ManualFileCleanupPreview, confirmation: 'clear-heartbeat-records', signal?: AbortSignal): Promise<ManualCleanupResult> {
+    signal?.throwIfAborted()
+    this.local(); this.confirm(commandId, confirmation, 'clear-heartbeat-records')
+    return this.clearPhysicalFiles(this.local(), commandId, 'heartbeats', confirmation, preview, signal)
+  }
+  private async clearPhysicalFiles(files: PhysicalLocalFiles, commandId: string, kind: FileCleanupKind, confirmation: string,
     preview: ManualFileCleanupPreview, signal?: AbortSignal): Promise<ManualCleanupResult> {
     signal?.throwIfAborted()
     this.filePreview(kind, preview)
@@ -477,9 +587,14 @@ export class FrameworkManualCleanup {
       return { value: undefined, ...(bytes === undefined ? { content: json(intent) } : {}) }
     })
     const deletedPaths: string[] = [], preservedPaths: string[] = []
+    for (const root of preview.roots ?? []) {
+      signal?.throwIfAborted()
+      await files.removeDirectory(root.slice(0, -1))
+      deletedPaths.push(root)
+    }
     for (const file of preview.files) {
       signal?.throwIfAborted()
-      if (kind === 'debug') {
+      if (kind !== 'planning') {
         if (await files.deleteObserved(file.path, file.version)) deletedPaths.push(file.path)
         else if (await withSnapshot(files, snapshot => this.version(snapshot, file.path)) !== null) preservedPaths.push(file.path)
       } else {
@@ -523,8 +638,8 @@ export class FrameworkManualCleanup {
       return result
     })
     if (!deferFiles) return this.resumeIntents(pending, onError)
-    const files = pending.filter(intent => intent.kind === 'planning' || intent.kind === 'debug')
-    const results = await this.resumeIntents(pending.filter(intent => intent.kind !== 'planning' && intent.kind !== 'debug'), onError)
+    const files = pending.filter(intent => intent.kind === 'planning' || intent.kind === 'debug' || intent.kind === 'archives' || intent.kind === 'heartbeats')
+    const results = await this.resumeIntents(pending.filter(intent => !files.includes(intent)), onError)
     if (files.length) deferFiles(signal => this.resumeIntents(files, onError, signal))
     return results
   }
@@ -537,6 +652,8 @@ export class FrameworkManualCleanup {
         if (intent.kind === 'conversation') results.push(await this.clearConversation(intent.commandId, intent.confirmation as 'clear-foreground-conversation', intent.conversationPreview))
         else if (intent.kind === 'planning') results.push(await this.clearPlanning(intent.commandId, intent.confirmation as 'clear-work-planning-notes', intent.filePreview, signal))
         else if (intent.kind === 'debug' && intent.filePreview) results.push(await this.clearDebug(intent.commandId, intent.filePreview, intent.confirmation as 'clear-debug-records', signal))
+        else if (intent.kind === 'archives' && intent.filePreview) results.push(await this.clearArchives(intent.commandId, intent.filePreview, intent.confirmation as 'clear-task-archives', signal))
+        else if (intent.kind === 'heartbeats' && intent.filePreview) results.push(await this.clearHeartbeats(intent.commandId, intent.filePreview, intent.confirmation as 'clear-heartbeat-records', signal))
         else if (intent.kind === 'tasks' && intent.preview) results.push(await this.clearTasks(intent.commandId, intent.preview, intent.confirmation as 'clear-ended-task-records'))
         else throw new Error('Invalid confirmed cleanup action.')
       } catch (error) {
@@ -585,9 +702,12 @@ export class FrameworkManualCleanup {
   }
   private async candidates(snapshot: FilesSnapshot, priorPlan = false, selectedTaskIds?: ReadonlySet<string>): Promise<Candidate[]> {
     const taskFiles = await this.files.listDirectory(snapshot, 'tasks/'), migrations = await this.migrations(snapshot)
-    const currentIds = new Set(taskFiles.filter(entry => /^tasks\/[^/]+\.json$/.test(entry.path)).map(entry => entry.path.slice('tasks/'.length, -'.json'.length)))
+    const taskEntries = taskFiles.filter(entry => /^tasks\/[^/]+\.json$/.test(entry.path))
+    const taskFilesByPath = new Map<string, FileEntry>()
+    for (const entry of taskFiles) if (!taskFilesByPath.has(entry.path)) taskFilesByPath.set(entry.path, entry)
+    const currentIds = new Set(taskEntries.map(entry => entry.path.slice('tasks/'.length, -'.json'.length)))
     const tasks = new Map<string, TaskMetadata | undefined>(), resultReferences: string[] = []
-    for (const entry of taskFiles.filter(entry => /^tasks\/[^/]+\.json$/.test(entry.path))) {
+    for (const entry of taskEntries) {
       const task = await readJson<TaskMetadata>(this.files, snapshot, entry.path)
       for (const path of task?.resultPaths ?? []) resultReferences.push(filePath(path))
       if (task && entry.path === paths.task(task.taskId)) {
@@ -600,9 +720,11 @@ export class FrameworkManualCleanup {
       for (const path of task.resultPaths ?? []) resultReferences.push(filePath(path))
       if (!task.historyCleared && isTerminalTask(task)) tasks.set(task.taskId, task)
     }
-    const legacyIdentities = new Map<string, Array<{ oldId: string; taskId: string; continuation: string }>>()
+    const legacyIdentityByTask = new Map<string, Map<string, { oldId: string; taskId: string; continuation: string }>>()
     for (const migration of migrations) {
-      const identities = migration.manifest.tasks.filter(task => !migration.manifest.clearedTasks?.some(cleared => cleared.oldId === task.oldId))
+      const clearedOldIds = new Set((migration.manifest.clearedTasks ?? []).map(cleared => cleared.oldId))
+      const mappedOldIds = new Set(migration.manifest.tasks.map(task => task.oldId))
+      const identities = migration.manifest.tasks.filter(task => !clearedOldIds.has(task.oldId))
         .map(({ oldId, taskId, continuation }) => ({ oldId, taskId, continuation }))
       // The prior consumer preserved these actual archives but omitted their
       // task mapping. Resolve them read-only; do not backfill scheduling data.
@@ -612,7 +734,7 @@ export class FrameworkManualCleanup {
           if (!oldId || record.key !== 'task-history/' + encodeURIComponent(oldId)) throw new Error('Invalid preserved legacy history identity.')
           return oldId
         })
-        .filter(oldId => !migration.manifest.tasks.some(task => task.oldId === oldId)))
+        .filter(oldId => !mappedOldIds.has(oldId)))
       if (missing.size) {
         const failures: unknown[] = []
         const found = await listLegacyRecordExports(this.files, snapshot, migration.path, (error, oldId) => {
@@ -627,7 +749,9 @@ export class FrameworkManualCleanup {
           identities.push({ oldId: identity.oldTaskId, taskId: identity.taskId, continuation: identity.continuation })
         }
       }
-      legacyIdentities.set(migration.path, identities)
+      const identitiesByTask = new Map<string, { oldId: string; taskId: string; continuation: string }>()
+      for (const identity of identities) if (!identitiesByTask.has(identity.taskId)) identitiesByTask.set(identity.taskId, identity)
+      legacyIdentityByTask.set(migration.path, identitiesByTask)
       for (const task of identities) if (['complete', 'cancelled'].includes(task.continuation) && !currentIds.has(task.taskId)) tasks.set(segment(task.taskId), undefined)
     }
     const result: Candidate[] = []
@@ -640,6 +764,7 @@ export class FrameworkManualCleanup {
       if (task && !await this.taskCleanupReady(task, cleanup)) continue
       const preservedPaths = unique([...(task?.resultPaths ?? []),
         ...resultReferences.filter(path => path.startsWith(paths.archive(task ?? taskId) + '/') || path.startsWith(paths.run(taskId) + '/'))].map(filePath))
+      const preservedPathSet = new Set(preservedPaths)
       const preserve = (path: string) => preservedPaths.some(keep => path === keep || path.startsWith(keep + '/'))
       const entries = new Map<string, FileEntry>(), targets: Target[] = [], guards: FileEntry[] = [], legacySelections: LegacySelection[] = []
       for (const root of [paths.archive(task ?? taskId), paths.run(taskId), 'Recorder Cache/' + taskId])
@@ -647,21 +772,23 @@ export class FrameworkManualCleanup {
       // Current physical results are named in this Task's retained identity.
       // For old imported artifact records, look up the manifest of each actual
       // selected archive file. Never enumerate every Task's manifest catalog.
-      for (const entry of entries.values()) if (entry.path.startsWith(paths.archive(task ?? taskId) + '/') && !preservedPaths.includes(entry.path)) {
+      for (const entry of entries.values()) if (entry.path.startsWith(paths.archive(task ?? taskId) + '/') && !preservedPathSet.has(entry.path)) {
         const manifest = await readJson<{ taskId: string; path: string }>(this.files, snapshot,
           'technical/artifacts/manifests/' + hash(entry.path) + '.json')
-        if (manifest?.taskId === taskId && manifest.path === entry.path) preservedPaths.push(entry.path)
+        if (manifest?.taskId === taskId && manifest.path === entry.path) {
+          preservedPaths.push(entry.path); preservedPathSet.add(entry.path)
+        }
       }
       preservedPaths.sort()
       if (task) {
         for (const path of [paths.task(taskId), taskArchiveStatePath(task), ...(this.files instanceof PhysicalLocalFiles ? [taskHistoryPath(taskId)] : [])]) { const version = await this.version(snapshot, path); if (version) guards.push({ path, version }) }
         const source = await this.files.read(snapshot, task.sourcePath)
         if (/^tasks\/[^/]+_(P|O)\.md$/.test(task.sourcePath) && source !== undefined && taskIdentity(source) === taskId) {
-          const entry = taskFiles.find(item => item.path === task.sourcePath); if (entry) entries.set(entry.path, entry)
+          const entry = taskFilesByPath.get(task.sourcePath); if (entry) entries.set(entry.path, entry)
         }
       }
       for (const migration of migrations) {
-        const selected = legacyIdentities.get(migration.path)?.find(item => item.taskId === taskId)
+        const selected = legacyIdentityByTask.get(migration.path)?.get(taskId)
         if (!selected) continue
         legacySelections.push({ manifestPath: migration.path, oldId: selected.oldId, taskId })
         const owns = legacyTaskOwns(selected.oldId)
@@ -674,13 +801,18 @@ export class FrameworkManualCleanup {
             taskIds: [taskId], oldIds: [selected.oldId], assistantIds: [], messagePaths: [], paths: [...entries.keys()],
           }))
       }
-      for (const entry of entries.values()) if ((!task || entry.path !== taskArchiveStatePath(task)) && !preserve(entry.path)) targets.push({ path: entry.path, version: entry.version, action: 'delete' })
-      const all = [...entries.values(), ...guards].sort((a, b) => a.path.localeCompare(b.path))
+      let bytes = 0
+      const entryValues = [...entries.values()]
+      for (const entry of entryValues) if ((!task || entry.path !== taskArchiveStatePath(task)) && !preserve(entry.path)) {
+        targets.push({ path: entry.path, version: entry.version, action: 'delete' })
+        bytes += entry.bytes ?? 0
+      }
+      const all = [...entryValues, ...guards].sort((a, b) => a.path.localeCompare(b.path))
       const guardPaths = new Set(guards.map(entry => entry.path))
-      const identity: unknown[] = [taskId, all.map(({ path, version }) => priorPlan || !preserve(path) || guardPaths.has(path) ? [path, version] : [path]), mergeTargets(targets), preservedPaths]
+      const mergedTargets = mergeTargets(targets)
+      const identity: unknown[] = [taskId, all.map(({ path, version }) => priorPlan || !preserve(path) || guardPaths.has(path) ? [path, version] : [path]), mergedTargets, preservedPaths]
       const signature = hash(json(identity))
-      result.push({ taskId, legacySelections, targets: mergeTargets(targets), guards, preservedPaths, signature,
-        bytes: [...entries.values()].filter(entry => (!task || entry.path !== taskArchiveStatePath(task)) && !preserve(entry.path)).reduce((sum, entry) => sum + (entry.bytes ?? 0), 0) })
+      result.push({ taskId, legacySelections, targets: mergedTargets, guards, preservedPaths, signature, bytes })
     }
     return result.sort((a, b) => a.taskId.localeCompare(b.taskId))
   }
@@ -713,16 +845,27 @@ function mergeTargets(targets: readonly Target[]): Target[] {
  * A new reference to a deletion target is a real change; an unrelated Task row
  * is not. Only digests, identities and paths enter the durable cleanup plan. */
 function migrationSignature(manifest: Migrated, selection: Omit<MigrationSelection, 'signature'>): string {
-  const owns = (key: string) => selection.oldIds.some(id => legacyTaskOwns(id)(key)) || selection.assistantIds.some(id => legacyConversationOwns(id, key))
-  const selected = (row: { oldId: string; taskId: string }) => selection.oldIds.includes(row.oldId) || selection.taskIds.includes(row.taskId)
-  const references = Object.entries(manifest.references).filter(([ref, path]) => owns(decodeReference(ref)) || selection.paths.includes(path))
+  const taskOwners = new Map<string, (key: string) => boolean>()
+  const oldIds = new Set(selection.oldIds), taskIds = new Set(selection.taskIds)
+  const messagePaths = new Set(selection.messagePaths), selectedPaths = new Set(selection.paths)
+  const owns = (key: string) => selection.oldIds.some(id => {
+    let owner = taskOwners.get(id)
+    if (!owner) { owner = legacyTaskOwns(id); taskOwners.set(id, owner) }
+    return owner(key)
+  }) || selection.assistantIds.some(id => legacyConversationOwns(id, key))
+  const selected = (row: { oldId: string; taskId: string }) => oldIds.has(row.oldId) || taskIds.has(row.taskId)
+  const selectedMessage = (message: Migrated['messages'][number]) => {
+    if (messagePaths.has(message.path)) return true
+    let reference: string | undefined
+    return selection.assistantIds.some(id => (reference ??= decodeReference(message.reference)).startsWith('conversations/' + id + '/'))
+  }
+  const references = Object.entries(manifest.references).filter(([ref, path]) => owns(decodeReference(ref)) || selectedPaths.has(path))
     .sort(([a], [b]) => a.localeCompare(b)).map(([ref, path]) => [ref, path, manifest.referenceHashes[ref]])
   const rows = (items: unknown[]) => items.map(json).sort()
   return hash(json({ version: manifest.version, id: manifest.id, baseline: manifest.baseline, source: manifest.source,
     tasks: rows(manifest.tasks.filter(selected)), clearedTasks: rows((manifest.clearedTasks ?? []).filter(selected)),
-    messages: rows(manifest.messages.filter(message => selection.messagePaths.includes(message.path)
-      || selection.assistantIds.some(id => decodeReference(message.reference).startsWith('conversations/' + id + '/')))),
-    records: rows(manifest.records.filter(record => owns(record.key) || selection.paths.includes(record.path))), references }))
+    messages: rows(manifest.messages.filter(selectedMessage)),
+    records: rows(manifest.records.filter(record => owns(record.key) || selectedPaths.has(record.path))), references }))
 }
 function migrationTarget(path: string, manifest: Migrated, selection: Omit<MigrationSelection, 'signature'>): Target {
   const selected = { taskIds: unique(selection.taskIds), oldIds: unique(selection.oldIds), assistantIds: unique(selection.assistantIds), messagePaths: unique(selection.messagePaths), paths: unique(selection.paths) }

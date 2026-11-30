@@ -223,10 +223,17 @@ async function persist(files: PhysicalLocalFiles, pending: PendingTerminal, init
 }
 function newPending(task: TaskMetadata, kind: PendingTerminal['kind'], targets: Identity[], commandId: string, request: unknown): PendingTerminal {
   const path = physicalTaskTerminalPath(task)
-  return { version: 1, commandId, request: JSON.stringify(request), task, kind, targets, signals: [],
-    ...(!task.parent ? { foreground: { path: foregroundTaskSignal(task.taskId),
-      stage: path.slice(0, -5) + '.' + hash(commandId) + '.foreground.stage',
-      progress: path.slice(0, -5) + '.' + hash(commandId) + '.foreground.json' } } : {}) }
+  const encodedRequest = JSON.stringify(request)
+  let foreground: PendingTerminal['foreground']
+  if (!task.parent) {
+    const foregroundPath = foregroundTaskSignal(task.taskId)
+    const commandHash = hash(commandId)
+    foreground = { path: foregroundPath,
+      stage: path.slice(0, -5) + '.' + commandHash + '.foreground.stage',
+      progress: path.slice(0, -5) + '.' + commandHash + '.foreground.json' }
+  }
+  return { version: 1, commandId, request: encodedRequest, task, kind, targets, signals: [],
+    ...(foreground ? { foreground } : {}) }
 }
 function signalStages(pending: PendingTerminal, paths: readonly string[]): PreparedSignal[] {
   return paths.map((path, index) => ({ path, stage: pending.task.parent ? pathsForStage(pending) + '/signal-' + index

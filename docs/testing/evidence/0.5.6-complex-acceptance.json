@@ -1,0 +1,317 @@
+{
+  "schemaVersion": 1,
+  "kind": "dss-sanitized-validation-evidence",
+  "format": "Public sanitized evidence extract; raw logs, sessions, credentials, temporary repositories, and absolute runtime paths are intentionally excluded",
+  "release": "0.5.6",
+  "dateUtc": "2026-11-29",
+  "branch": "codex/0.5.6-cleanup",
+  "sourceCommit": "152c26dfbca6c57ec97531a5ab2df36716a9e4d0",
+  "overallStatus": "PASS_WITH_PREEXISTING_GIT_RECOVERY_ISSUE",
+  "package": {
+    "name": "deepseek-servant",
+    "version": "0.5.6",
+    "sha256": "7ac157b3f958c37a1fff93ca54a7d7e2132db591e2717236b4ff328df3e6dde7"
+  },
+  "environment": {
+    "platform": "Linux",
+    "node": "v24.19.0",
+    "dsh": "@deepseek-ai/dsh@0.2.2-rc.5"
+  },
+  "conclusion": {
+    "countedSuiteFailures": 0,
+    "optimizationRegressionFound": false,
+    "knownPreexistingProductIssueCount": 1,
+    "historicalFixtureIssueCount": 1
+  },
+  "suites": {
+    "realDshDeploymentSmoke": {
+      "status": "PASS",
+      "checks": 32,
+      "realHost": true,
+      "realBrowser": true,
+      "fullHostRestart": true,
+      "coverage": [
+        "web-host-auth-and-plugin-load",
+        "local-connection-and-settings-persistence",
+        "sse-connect-and-reconnect",
+        "conversation-persistence",
+        "archive-root-projection",
+        "deliverable-filtering",
+        "tasks-and-archives-browser-navigation",
+        "archive-root-cleanup-without-content-enumeration"
+      ]
+    },
+    "deterministicRealAgentLoop": {
+      "status": "PASS",
+      "modelSubstitution": "Only the public LlmAdapter decision source was deterministic; Agent loop, Session, prompts, tools, Host, Local storage, Recorder, and Cleaner used production implementations",
+      "taskTopology": {
+        "organizer": 1,
+        "planners": 2,
+        "workers": 2,
+        "parallelPlannerIntervals": true,
+        "parallelWorkerIntervals": true
+      },
+      "modelRequests": 58,
+      "realDssToolCalls": 52,
+      "toolResultErrors": 0,
+      "modelHarnessErrors": 0,
+      "fullRestartPersistence": true,
+      "cleanerRemovedTaskRunDirectories": 3
+    },
+    "localSharedDssStress": {
+      "status": "PASS",
+      "tasks": 12,
+      "organizerTasks": 5,
+      "plannerTasks": 7,
+      "workerAssignments": 14,
+      "parentChildRelations": 11,
+      "mainChecksPerRun": 123,
+      "mainRuns": 4,
+      "mainRunChecks": [123, 123, 123, 123],
+      "independentAssertionsIncludingRecorderAndTreeSuites": 675,
+      "executedAssertionsIncludingReruns": 1044,
+      "terminal": {
+        "complete": 9,
+        "cancelled": 3
+      },
+      "coldRestartRecovery": true
+    },
+    "gitSharedDssStress": {
+      "status": "PASS",
+      "transport": "Deterministic controlled remote transport with production Git objects, trees, commits, refs, and exact-HEAD CAS",
+      "tasks": 12,
+      "organizerTasks": 4,
+      "plannerTasks": 8,
+      "mainChecksPerRun": 126,
+      "mainRuns": 4,
+      "mainRunChecks": [126, 126, 126, 126],
+      "representativeRun": {
+        "publicationAttempts": 655,
+        "injectedStaleHeadConflicts": 505,
+        "successfulCommits": 150
+      },
+      "terminal": {
+        "complete": 5,
+        "cancelled": 6,
+        "intentionallyRunning": 1
+      },
+      "coldRestartRecovery": true
+    },
+    "gitExactQueryAndVersionProtection": {
+      "status": "PASS",
+      "checks": 37,
+      "groups": [13, 10, 14],
+      "coverage": [
+        "one-unioned-query-per-parent-directory",
+        "source-and-notice-order",
+        "targeted-signal-consumption",
+        "old-command-replay-protection",
+        "safe-unrelated-reparent",
+        "visible-target-path-conflict"
+      ]
+    },
+    "combinedNewStressEvidence": {
+      "status": "PASS",
+      "independentAssertions": 838,
+      "executedAssertionsIncludingReruns": 1585,
+      "note": "Independent count combines the Local evidence total with Git stress and exact-query evidence; rerun count must not be added to it as new semantics"
+    },
+    "historicalComplexRegression": {
+      "status": "PASS_WITH_EXCLUSIONS",
+      "taskTree": {
+        "passed": 481,
+        "total": 481
+      },
+      "treeRetention": {
+        "passed": 69,
+        "total": 69
+      },
+      "naturalEightRecorders": {
+        "passed": 129,
+        "total": 129
+      },
+      "localZeroSeatRoleMatrix": [
+        {
+          "passed": 19,
+          "total": 19
+        },
+        {
+          "passed": 27,
+          "total": 27
+        }
+      ],
+      "controlAdmissionSuites": [
+        {
+          "passed": 12,
+          "total": 12
+        },
+        {
+          "passed": 12,
+          "total": 12
+        }
+      ],
+      "selfReportedPassedChecksWithOverlap": 749,
+      "excludedFromPass": [
+        "git-worker-zero-recovery",
+        "synthetic-worker-transfer-contention"
+      ]
+    },
+    "hostProjectionConcurrencyAndRestart": {
+      "status": "PASS",
+      "tasks": 14,
+      "organizerTasks": 4,
+      "plannerTasks": 10,
+      "preRestartChecks": 62,
+      "postRestartChecks": 54,
+      "terminal": {
+        "running": 5,
+        "complete": 5,
+        "cancelled": 4
+      },
+      "physicalPauseControls": 2,
+      "effectiveInheritedPauses": 8,
+      "preRestartConcurrency": [
+        {
+          "operations": 60,
+          "wallMs": 1296
+        },
+        {
+          "operations": 28,
+          "wallMs": 491
+        }
+      ],
+      "postRestartConcurrency": {
+        "operations": 44,
+        "wallMs": 653,
+        "panelsP95Ms": 628,
+        "fullViewP95Ms": 644,
+        "historyP95Ms": 569
+      },
+      "genericOrFullViewInvalidations": 0,
+      "liveRoleRecordsFabricated": false
+    }
+  },
+  "knownIssues": [
+    {
+      "id": "git-planner-zero-to-one-continuation-admission",
+      "classification": "PREEXISTING_PRODUCT_LIVENESS_DEFECT",
+      "productionReachable": true,
+      "description": "In Git mode, a running Planner stopped by workerSeats 1 to 0 can persist its replacement role and continuation wake after seats return to 1, but the wake remains in admitting for more than 60 seconds and never enters the native Agent",
+      "reproducedOn": [
+        "152c26dfbca6c57ec97531a5ab2df36716a9e4d0",
+        "315dd492ef2b911c9202285e663bdfaf0bc56bcf",
+        "e1bf24ac9d12c67aabfc44ff50d612fa5c1ce40c"
+      ],
+      "workerSeatSequence": [1, 0, 1],
+      "foregroundRemainedUsable": true,
+      "replacementRolePersisted": true,
+      "continuationWakePersisted": true,
+      "observedPhase": "admitting",
+      "observationSeconds": 60,
+      "nativeOpenObserved": false,
+      "modelRequestObserved": false,
+      "introducedBySourceCommit": false,
+      "fixedInThisAcceptanceWork": false
+    },
+    {
+      "id": "synthetic-worker-transfer-completed-round",
+      "classification": "HISTORICAL_FIXTURE_USES_UNREACHABLE_WORKER_STATE",
+      "productionReachable": false,
+      "description": "The fixture injects completedRound onto Worker authority even though production only writes that field for Foreground; the subsequent stale CAS refusal is expected protection",
+      "introducedBySourceCommit": false,
+      "fixedInThisAcceptanceWork": false
+    }
+  ],
+  "observations": [
+    {
+      "id": "idle-task-state-sse-noise",
+      "classification": "NON_BLOCKING_OPTIMIZATION_CANDIDATE",
+      "description": "With about 15 visible tasks, the idle Host emits about 15 lightweight task-state SSE events per second; the client memory-deduplicates them and does not requery panels or history"
+    }
+  ],
+  "limitations": [
+    "The complex Agent chain uses deterministic model decisions and does not claim that a stochastic model will always choose the same plan",
+    "Git stress uses a controlled remote transport and does not write collaboration test data to GitHub",
+    "Windows paths and cross-process Local lock contention were not covered",
+    "Performance timings describe this fixed fixture and environment; they are not an SLA",
+    "Raw evidence is local, ephemeral, and uncommitted; SHA-256 entries provide provenance rather than public retrievability"
+  ],
+  "provenance": [
+    {
+      "id": "dsh-deployment-smoke-report",
+      "sha256": "ed2b42cf6e9bf64f271d4a15d22c86fcaed223508a4816253106f877817792be"
+    },
+    {
+      "id": "deterministic-agent-evidence-report",
+      "sha256": "1b7113c2f2962ee385b5e0b17a0f694a729c53f8aa2c4e527b69cce8c53029a3"
+    },
+    {
+      "id": "deterministic-agent-event-log",
+      "sha256": "29ca66b1da8217e1602fff9d66f2f720e5be665aa4576a19e5e9239f8b13d58f"
+    },
+    {
+      "id": "deterministic-agent-status-before-restart",
+      "sha256": "d9d3e08683a94278329ddba4c4afbb848f3d64dd1913a44ecbd929975deb2258"
+    },
+    {
+      "id": "deterministic-agent-status-after-restart",
+      "sha256": "d9d3e08683a94278329ddba4c4afbb848f3d64dd1913a44ecbd929975deb2258"
+    },
+    {
+      "id": "complex-stress-evidence-index",
+      "sha256": "e4a5d37e992bdf5225dcb2fdc6401aa6143016ce603c4f3daa0d8f73160f1c23"
+    },
+    {
+      "id": "git-complex-stress-result",
+      "sha256": "28f0941364d3a663b862b2b5c894b31f47bc298b0ee92fe122955d8ad9789cbb"
+    },
+    {
+      "id": "git-complex-stress-result-run-2",
+      "sha256": "0639b62515275b072a8543be20d0d6fe68bfc8910c5070efed4d6e5e779f98cc"
+    },
+    {
+      "id": "git-complex-stress-result-run-3",
+      "sha256": "4b2384d5d92b64f53b91ff31f372339614099b45e1473f8a39aca27589e22950"
+    },
+    {
+      "id": "git-complex-stress-result-run-4",
+      "sha256": "763faf6a3fc4b1254671c8249400be26e11cf3e703a25c6101e44ca025489644"
+    },
+    {
+      "id": "local-complex-stress-result",
+      "sha256": "ed69a8a48c02a96d7c8dcd41fd896da30093124cd20ef36fe73056ea0571543f"
+    },
+    {
+      "id": "local-complex-stress-result-run-2",
+      "sha256": "6847b940abe2044325698691bdae6c59bdcfa1fc4ee7a0352da4c173f4fd6054"
+    },
+    {
+      "id": "local-complex-stress-result-run-3",
+      "sha256": "0d0e8c5b3d36961e30fc0a7c2888acb6b55ba2365e173b2fcfc32dff897410e5"
+    },
+    {
+      "id": "local-complex-stress-result-run-4",
+      "sha256": "20b264c2ebb64007cbb77f0d81ab374b762b82c2af5d3c1f200ddb6db4120ba0"
+    },
+    {
+      "id": "local-recorder-result",
+      "sha256": "cace075ebc6cb45f1b3e61ac11826abdec0c9dbb8eb2e0019b3e4c2764d04714"
+    },
+    {
+      "id": "local-task-tree-result",
+      "sha256": "941c9f0844fe1ae5e986e0af3b18f6662ba8a80571b7a620ff7cd98c3f479e14"
+    },
+    {
+      "id": "host-multi-task-projection-result",
+      "sha256": "8b9697787d987dd238d269f4567752855c19d56876a2f589d7ff28ff315a3bf6"
+    },
+    {
+      "id": "natural-eight-recorder-observed-result",
+      "sha256": "00165b2c2c56890c18ca3571e8349f47150b5cec748a9d8158576ffe252b20ca"
+    },
+    {
+      "id": "tested-package-tgz",
+      "sha256": "7ac157b3f958c37a1fff93ca54a7d7e2132db591e2717236b4ff328df3e6dde7"
+    }
+  ]
+}

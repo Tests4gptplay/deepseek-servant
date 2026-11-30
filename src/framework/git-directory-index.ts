@@ -44,12 +44,16 @@ export async function rebuildGitDirectoryIndex(
   const prior = previous?.prefix === prefix && previous.physicalPrefix === physicalPrefix && previous.recursive === recursive ? previous : undefined
   if (prior?.rootTree === rootTree) return prior
   const ancestry: GitDirectoryTreeMetadata[] = []
+  const priorAncestry = new Map<string, GitDirectoryTreeMetadata>()
+  for (const metadata of prior?.ancestry ?? []) {
+    if (!priorAncestry.has(metadata.sha)) priorAncestry.set(metadata.sha, metadata)
+  }
   let current = rootTree
   // Keep only metadata on the current prefix's ancestor chain. In particular,
   // this is not an ever-growing cache of old roots or an old Git object store.
   for (const name of physicalPrefix ? physicalPrefix.split('/') : []) {
     if (!current) break
-    const known = prior?.ancestry.find(tree => tree.sha === current)
+    const known = priorAncestry.get(current)
     const metadata: GitDirectoryTreeMetadata = known ?? Object.freeze({ sha: current, children: Object.freeze((await readTree(current)).map(entry => Object.freeze({ path: entry.path, sha: entry.sha, type: entry.type, mode: entry.mode }))) })
     ancestry.push(metadata)
     const child = metadata.children.find(entry => entry.path === name)

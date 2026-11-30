@@ -1,5 +1,5 @@
 import { rebuildGitDirectoryIndex, type GitDirectoryIndex, type GitDirectoryIndexOptions } from '../../framework/git-directory-index.js'
-import { matchesFileSelection, mayContainSelectedFiles } from '../../framework/file-list-selection.js'
+import { compileFileSelection, compileMayContainSelectedFiles } from '../../framework/file-list-selection.js'
 import type { GitReadDependencies } from './contracts.js'
 import { annotateFailure, failureDetails, type FailureDetails } from '../../diagnostics/failure-details.js'
 import { AsyncLocalStorage } from 'node:async_hooks'
@@ -47,6 +47,9 @@ interface Session { token?: ResolvedToken; scope: Scope; cache: ObjectCache; sig
 interface State { observedHead: boolean; publicationSequence: number; scope: Scope; cache: ObjectCache; signal?: AbortSignal; loaded: Set<string>; pathErrors: Map<string, unknown> }
 const oid = (value: string) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(value)
 const sha256 = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
+const emptyGitBlobSha1 = 'e69de29bb2d1d6434b8b29ae775ad8c2e48c5391'
+const emptyGitBlobSha256 = '473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813'
+const isEmptyGitBlob = (value: string): boolean => value === (value.length === 64 ? emptyGitBlobSha256 : emptyGitBlobSha1)
 type CapturedGitChange = { path: string; deleteTree?: true } & ({ content: null; bytes?: never } | { bytes: Buffer; content?: never })
 const changeBytes = (change: GitChange): Buffer | null => {
   if (change.deleteTree !== undefined && (change.deleteTree !== true || change.content !== null)) throw new Error('A directory deletion must explicitly carry null content.')
@@ -386,16 +389,16 @@ export class RemoteGitRepository implements GitRepository {
     } finally { notify('end') }
   }
   async connect(): Promise<RepoConnection> { return this.session(async session => { session.scope.canonicalPending = true; return session.scope.connection }, true) }
-  /** Reuse only actual immutable objects requested in this same cache.
+  /** Callers provide first-occurrence-unique keys. Reuse only actual immutable objects requested in this same cache.
    * Different objects and fresh remote-ref observations do not share a tail. */
   private async fetchObjects<T>(session: Session, keys: readonly string[], action: () => Promise<T>): Promise<T> {
-    const { scope, cache } = session, selected = [...new Set(keys)]
-    const prior = Promise.all(selected.map(key => cache.fetching.get(key)))
+    const { scope, cache } = session
+    const prior = Promise.all(keys.map(key => cache.fetching.get(key)))
     let unlock!: () => void
     const done = new Promise<void>(resolve => { unlock = resolve }), tail = prior.then(() => done)
-    for (const key of selected) cache.fetching.set(key, tail)
+    for (const key of keys) cache.fetching.set(key, tail)
     void tail.then(() => {
-      for (const key of selected) if (cache.fetching.get(key) === tail) cache.fetching.delete(key)
+      for (const key of keys) if (cache.fetching.get(key) === tail) cache.fetching.delete(key)
     })
     try {
       await new Promise<void>((resolve, reject) => {
@@ -434,10 +437,11 @@ export class RemoteGitRepository implements GitRepository {
   }
   private async objects(session: Session, ids: readonly string[], kind: 'blob' | 'commit' = 'blob', commitDepth?: number): Promise<void> {
     if (ids.some(id => !oid(id))) throw new Error('Invalid Git object id.')
+    const uniqueIds = [...new Set(ids)]
     // Already-confirmed immutable objects do not wait behind an unrelated fetch.
-    if (ids.every(id => session.cache.present.has(id))) return
-    await this.fetchObjects(session, ids.map(id => kind + ':' + id), async () => {
-      const missing = [...new Set(ids)].filter(id => !session.cache.present.has(id))
+    if (uniqueIds.every(id => session.cache.present.has(id))) return
+    await this.fetchObjects(session, uniqueIds.map(id => kind + ':' + id), async () => {
+      const missing = uniqueIds.filter(id => !session.cache.present.has(id))
       if (missing.length) {
         const output = await this.run(session, { op: 'ensureObjects', remote: session.scope.remote, ids: missing, kind, ...(commitDepth ? { commitDepth } : {}) })
         const supplied = commitDepth ? output.toString('utf8').trim().split('\n') : missing
@@ -467,13 +471,24 @@ export class RemoteGitRepository implements GitRepository {
     // Revision acquisition already supplied all tree metadata. Never probe each
     // directory with another Git process before reading its known local tree.
     const result = await this.run(session, { op: 'readTree', id })
-    const entries = new TextDecoder('utf-8', { fatal: true }).decode(result).split('\0').filter(Boolean).map(value => {
-      const split = value.indexOf('\t'), [mode, type, sha] = value.slice(0, split).split(' '), path = value.slice(split + 1)
-      if (split < 0 || !mode || !sha || !oid(sha) || !['blob', 'tree', 'commit'].includes(type!) || path.includes('/') || !path || path === '.' || path === '..'
-        || !(type === 'blob' ? ['100644', '100755', '120000'].includes(mode) : type === 'tree' ? mode === '040000' : mode === '160000')) throw new Error('Invalid Git tree object.')
-      return { mode, type: type as Entry['type'], sha, path }
-    })
-    if (new Set(entries.map(entry => entry.path)).size !== entries.length) throw new Error('Duplicate names in Git tree object.')
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(result)
+    const entries: Entry[] = [], byName = new Map<string, Entry>()
+    let duplicate = false
+    for (let start = 0; start <= text.length;) {
+      const end = text.indexOf('\0', start), value = text.slice(start, end < 0 ? text.length : end)
+      if (value) {
+        const split = value.indexOf('\t'), [mode, type, sha] = value.slice(0, split).split(' '), path = value.slice(split + 1)
+        if (split < 0 || !mode || !sha || !oid(sha) || !['blob', 'tree', 'commit'].includes(type!) || path.includes('/') || !path || path === '.' || path === '..'
+          || !(type === 'blob' ? ['100644', '100755', '120000'].includes(mode) : type === 'tree' ? mode === '040000' : mode === '160000')) throw new Error('Invalid Git tree object.')
+        const entry = { mode, type: type as Entry['type'], sha, path }
+        entries.push(entry)
+        if (byName.has(path)) duplicate = true
+        else byName.set(path, entry)
+      }
+      if (end < 0) break
+      start = end + 1
+    }
+    if (duplicate) throw new Error('Duplicate names in Git tree object.')
     session.cache.trees.set(id, entries)
     return entries
   }
@@ -571,13 +586,14 @@ export class RemoteGitRepository implements GitRepository {
       for (const path of dependencies.files) result.push([path, await pathEntry(path)])
       for (const query of dependencies.lists) {
         const root = query.prefix.replace(/\/$/, ''), entry = await this.entry(session, snapshot, root)
+        const matches = compileFileSelection(query.selection), mayContain = compileMayContainSelectedFiles(query.selection)
         const rows: unknown[][] = []
         const visit = async (tree: string, prefix: string): Promise<void> => {
           for (const child of await this.tree(session, tree)) {
             const path = prefix + '/' + child.path
             if (child.type === 'tree' && query.recursive) {
-              if (mayContainSelectedFiles(path.slice('dss-coop/'.length), query.selection)) await visit(child.sha, path)
-            } else if (child.type === 'blob' && matchesFileSelection(path.slice('dss-coop/'.length), query.selection)) {
+              if (mayContain(path.slice('dss-coop/'.length))) await visit(child.sha, path)
+            } else if (child.type === 'blob' && matches(path.slice('dss-coop/'.length))) {
               rows.push(query.namesOnly ? [path] : [path, child.type, child.mode, child.sha])
             }
           }
@@ -611,10 +627,12 @@ export class RemoteGitRepository implements GitRepository {
   }
   private async prefetchInSession(session: Session, snapshot: GitSnapshot, plan: GitReadPlan): Promise<void> {
     const state = this.state(snapshot, session), directories = new Set(plan.directories ?? []), files = new Set(plan.files ?? [])
+    const paths = new Set(directories)
+    for (const path of plan.files ?? []) paths.add(path)
     const bodies: Array<{ path: string; sha: string }> = []
     // Tree metadata is acquired with the immutable revision, independently of
     // directory depth. Resolve only requested paths locally and batch their blobs.
-    for (const path of new Set([...directories, ...(plan.files ?? [])])) {
+    for (const path of paths) {
       plan.signal?.throwIfAborted()
       try {
         const entry = await this.entry(session, snapshot, path)
@@ -638,7 +656,7 @@ export class RemoteGitRepository implements GitRepository {
       for (const { path, version } of sources) {
         const entry = await this.entry(session, snapshot, path)
         if (entry?.type === 'blob' && entry.mode === '100644' && entry.sha === version
-          && version === createHash(version.length === 64 ? 'sha256' : 'sha1').update('blob 0\0').digest('hex')) result.push(path)
+          && isEmptyGitBlob(version)) result.push(path)
       }
       return result
     })
@@ -704,20 +722,25 @@ export class RemoteGitRepository implements GitRepository {
     this.state(snapshot)
     if (snapshot.head === from) return []
     const before = from ? await this.at(from) : undefined
-    await this.list(snapshot, 'dss-coop/')
-    if (before) await this.list(before, 'dss-coop/')
-    return [...new Set([...snapshot.files.keys(), ...(before?.files.keys() ?? [])])].sort().flatMap(path => {
-      const old = before?.files.get(path), next = snapshot.files.get(path)
-      return old === next ? [] : [{ path, status: !old ? 'A' as const : !next ? 'D' as const : 'M' as const, commit: snapshot.head, parent: from || undefined, before: old, after: next }]
-    })
+    try {
+      await this.list(snapshot, 'dss-coop/')
+      if (before) await this.list(before, 'dss-coop/')
+      const paths = new Set(snapshot.files.keys())
+      if (before) for (const path of before.files.keys()) paths.add(path)
+      return [...paths].sort().flatMap(path => {
+        const old = before?.files.get(path), next = snapshot.files.get(path)
+        return old === next ? [] : [{ path, status: !old ? 'A' as const : !next ? 'D' as const : 'M' as const, commit: snapshot.head, parent: from || undefined, before: old, after: next }]
+      })
+    } finally { if (before) this.releaseSnapshot(before) }
   }
   private writes(changes: readonly GitChange[], captured?: readonly (Buffer | null)[]): GitCommitOperation['writes'] {
     if (changes.some(change => !validCoopPath(change.path))) throw new Error('Commit changes inside the configured DSS directory.')
     if (new Set(changes.map(change => change.path)).size !== changes.length) throw new Error('Duplicate paths in a Git transaction.')
     const paths = changes.map(change => change.path).sort()
     if (paths.some((path, i) => i > 0 && path.startsWith(paths[i - 1]! + '/'))) throw new Error('A Git transaction cannot write both a file and its child.')
-    return changes.map((change, index) => { const bytes = captured ? captured[index]! : changeBytes(change); return { path: change.path, sha256: bytes === null ? null : sha256(bytes), ...(change.deleteTree ? { deleteTree: true as const } : {}) } })
-      .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
+    const writes = changes.map((change, index) => { const bytes = captured ? captured[index]! : changeBytes(change); return { path: change.path, sha256: bytes === null ? null : sha256(bytes), ...(change.deleteTree ? { deleteTree: true as const } : {}) } })
+    const byPath = new Map(writes.map(write => [write.path, write]))
+    return paths.map(path => byPath.get(path)!)
   }
   prepareCommit(base: GitSnapshot, changes: readonly GitChange[], message: string): GitCommitOperation {
     const { scope } = this.state(base), writes = this.writes(changes)
@@ -796,7 +819,8 @@ export class RemoteGitRepository implements GitRepository {
       const body = Buffer.from([...entries.values()].map(entry => `${entry.mode} ${entry.type} ${entry.sha}\t${entry.path}\0`).join(''), 'utf8')
       const id = (await this.run(session, { op: 'writeTree' }, body)).toString('utf8').trim()
       if (!oid(id)) throw new Error('Git returned an invalid tree id.')
-      session.cache.trees.set(id, [...entries.values()])
+      const rows = [...entries.values()]
+      session.cache.trees.set(id, rows)
       return id
     }
     return edit(baseTree, writes)

@@ -344,7 +344,8 @@ class ObjectStreamReader(PackStreamReader):
                     decoded = decoder.decompress(compressed, CHUNK_BYTES)
                     length += len(decoded)
                     if length > size: raise ValueError('Git object exceeds its declared length')
-                    chunks.append(decoded)
+                    if decoded:
+                        chunks.append(decoded)
                     compressed = decoder.unconsumed_tail
                     if decoder.eof:
                         unused = decoder.unused_data
@@ -698,7 +699,7 @@ class Engine:
             store = self.next_store
             self.next_store += 1
             self.stores[store] = candidate
-        return {'store': store, 'objects': len(candidate.object_store._data), 'packBytes': 0,
+        return {'store': store,
                 'rawBytes': sum(obj.raw_length() for obj in candidate.object_store._data.values()), 'roots': roots}
 
     def execute(self, request):
@@ -706,10 +707,6 @@ class Engine:
         if request['op'] == 'hello':
             import dulwich
             return {'python': list(sys.version_info[:3]), 'dulwich': list(dulwich.__version__), 'urllib3': urllib3.__version__}
-        if request['op'] == 'diagnostics':
-            with self.lock:
-                stores = list(self.stores.items())
-                return {'pid': os.getpid(), 'stores': [{'store': key, 'objects': len(repo.object_store._data), 'rawBytes': sum(obj.raw_length() for obj in repo.object_store._data.values())} for key, repo in stores]}
         store = request.get('store', 0)
         if request['op'] == 'release':
             with self.lock:
@@ -751,7 +748,12 @@ class Engine:
             tree = repo[oid(command['id'])]
             if not isinstance(tree, Tree):
                 raise BackendError('invalid', 'Git tree object type mismatch.')
-            return b''.join(('%06o %s %s\t' % (entry.mode, 'tree' if entry.mode == 0o040000 else 'commit' if entry.mode == 0o160000 else 'blob', entry.sha.decode())).encode() + entry.path + b'\0' for entry in tree.iteritems())
+            result = bytearray()
+            for entry in tree.iteritems():
+                result.extend(('%06o %s %s\t' % (entry.mode, 'tree' if entry.mode == 0o040000 else 'commit' if entry.mode == 0o160000 else 'blob', entry.sha.decode())).encode())
+                result.extend(entry.path)
+                result.append(0)
+            return bytes(result)
         if op == 'writeBlob':
             obj = Blob.from_raw_chunks(Blob.type_num, chunks, object_format=repo.object_store.object_format)
         elif op == 'writeTree':

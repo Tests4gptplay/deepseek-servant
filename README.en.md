@@ -29,7 +29,16 @@ The two independently developed projects show **architectural convergence** in s
 - **Experimental DSS-cah Git collaboration:** Participants work in their own workspaces and share conversations, plans, progress, results and archives through a private repository. Each instance can join or leave background participation as needed.
 - **A shared interface:** View conversations and tasks for the selected mode, and configure models, presets, workspaces and Worker capacity.
 - **Conversations, history and results:** Continue discussing ongoing work, add requirements, revisit conversations by date, browse task history and open results or saved attachments.
-- **Working memory and skills:** Save and revisit task records, planning notes and knowledge, and accumulate reusable skills. Local mode provides categorized record cleanup and explicit task reset.
+- **Working memory and skills:** Save and revisit task records, planning notes and knowledge, and accumulate reusable skills. Local mode provides categorized record cleanup, direct archive-root cleanup, a consolidated Clear all action and explicit task reset.
+
+## What’s new in 0.5.6
+
+- **Record management:** Direct archive-root cleanup, separate work lists/caches and heartbeat records, and a consolidated Clear all action.
+- **Task and UI responsiveness:** Reuse task views and improve archive projection, Local/Git query merging and exact-path reads.
+- **Background-role continuation:** Improve seat restoration and role continuation through the original task and retained progress.
+- **Code and distribution:** Remove unreferenced legacy implementation and align public package metadata with the publishing workflow.
+
+[Release notes](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.6.en.md) · [Complex-task and stress verification](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.6-complex-acceptance.md) · [Download 0.5.6](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.6)
 
 ## What’s new in 0.5.5
 
@@ -45,20 +54,20 @@ The two independently developed projects show **architectural convergence** in s
 
 ## What’s new in 0.5.2
 
-Search tasks and archives by title or ID, with newest tasks first when creation time is available. The candidate also improves recovery from silent rounds and ownership during same-workline handoffs.
+Search tasks and archives by title or ID, with newest tasks first when creation time is available. This version also improves recovery from silent rounds and ownership during same-workline handoffs.
 
-[Release notes](docs/releases/0.5.2.en.md) · [Verification status](docs/testing/0.5.2.en.md)
+[Release notes](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.2.en.md) · [Verification status](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.2.en.md)
 
 ## What’s new in 0.5.1
 
 - Improved task responsiveness, background coordination, archiving, and Git collaboration.
 - Restored the green connection indicator and improved folder selection and records relocation. Failed moves can be retried or abandoned without refreshing.
 
-[Release notes](docs/releases/0.5.1.md) · [0.5.0 / 0.5.1 benchmark](docs/testing/0.5.1.md)
+[Release notes](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.1.md) · [0.5.0 / 0.5.1 benchmark](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.1.md)
 
 ## Installation & use
 
-In DSH, choose **Plugins → Add plugin** and enter `github:Tests4gptplay/deepseek-servant#v0.5.5`, or use the TGZ attached to the GitHub release. For npm installation, enter `deepseek-servant` in the same field. Version 0.5.5 is available on npm: [deepseek-servant](https://www.npmjs.com/package/deepseek-servant/v/0.5.5) · [@tests4gptplay/deepseek-servant](https://www.npmjs.com/package/@tests4gptplay/deepseek-servant/v/0.5.5).
+In DSH, choose **Plugins → Add plugin** and enter `github:Tests4gptplay/deepseek-servant#v0.5.6`, or use `deepseek-servant-0.5.6.tgz` from the [0.5.6 GitHub release](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.6). For npm installation, enter `deepseek-servant` or `@tests4gptplay/deepseek-servant` in the same field; available versions are shown on [deepseek-servant](https://www.npmjs.com/package/deepseek-servant) and [@tests4gptplay/deepseek-servant](https://www.npmjs.com/package/@tests4gptplay/deepseek-servant).
 
 See [Installation & upgrade](docs/INSTALLATION.md) for installation sources, Desktop / Web instructions and upgrade guidance. The linked guide is in Chinese.
 
@@ -75,8 +84,8 @@ These linked guides are in Chinese. Model providers, tools and workspace permiss
 
 ## Long-running showcase: Whalebone North
 
-- **[Dot run: Four days from task acceptance to delivery](docs/testing/0.5.2/dot-long-run/README.en.md).** The run took 94h 35m 31s through archiving. It resumed the original tasks after cloud rollbacks and closed with a playable build.
-- **[Work run: Recovery and correction over 41 hours](docs/testing/0.5.2/work-long-run/README.md)** (Chinese). A separate run examining task handoffs and recovery.
+- **[Dot run: Four days from task acceptance to delivery](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.2/dot-long-run/README.en.md).** The run took 94h 35m 31s through archiving. It resumed the original tasks after cloud rollbacks and closed with a playable build.
+- **[Work run: Recovery and correction over 41 hours](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.2/work-long-run/README.md)** (Chinese). A separate run examining task handoffs and recovery.
 
 ## Origins & licenses
 

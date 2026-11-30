@@ -45,8 +45,9 @@ export class DurableObservationStore implements ExecutionObservationStore {
     const key = this.key(workId)
     if (this.storage instanceof GitAuthorityStore) return this.storage.updateIndexed<StoredExecutionObservation, void>(key, async (current, snapshot) => {
       if (await this.released?.(value.observation.identity, snapshot)) return { result: undefined, write: false }
-      if (JSON.stringify(current) === JSON.stringify(value)) return { result: undefined, write: false }
-      if (JSON.stringify(current) !== JSON.stringify(expected)) throw new FilesConflictError(snapshot.revision)
+      const currentJson = JSON.stringify(current)
+      if (currentJson === JSON.stringify(value)) return { result: undefined, write: false }
+      if (currentJson !== JSON.stringify(expected)) throw new FilesConflictError(snapshot.revision)
       return { value, result: undefined, write: true }
     })
     await this.localMutation(key, async () => {

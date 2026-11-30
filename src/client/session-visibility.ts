@@ -60,11 +60,13 @@ export function observeServantSidebarVisibility(
 ): () => void {
   let previous: string | undefined
   const sync = () => {
-    const ownedRows = sessions.getSnapshot().ids.filter(isServantSession)
+    const sessionSnapshot = sessions.getSnapshot()
+    const ownedRows = sessionSnapshot.ids.filter(isServantSession)
       .filter(id => /^[a-z0-9-]+$/i.test(id))
       .map(id => `[role="treeitem"][data-row-key="session:${id}"]`).join(', ')
     const currentRowsCss = ownedRows ? ownedRows + ' { display: none !important; }' : ''
-    const css = currentRowsCss + '\n' + servantSessionRowsCss + '\n' + emptyVisibleServantGroupCss + (servantOnlyUngrouped(sessions.getSnapshot(), workspaces.getSnapshot()) ? '\n' + emptyUngroupedCss : '')
+    const workspaceSnapshot = workspaces.getSnapshot()
+    const css = currentRowsCss + '\n' + servantSessionRowsCss + '\n' + emptyVisibleServantGroupCss + (servantOnlyUngrouped(sessionSnapshot, workspaceSnapshot) ? '\n' + emptyUngroupedCss : '')
     if (css !== previous) { previous = css; publish(css) }
   }
   const stopSessions = sessions.subscribe(sync), stopWorkspaces = workspaces.subscribe(sync)

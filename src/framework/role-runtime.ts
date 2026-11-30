@@ -56,21 +56,50 @@ import { ExecutionObservations, type ScheduledObservation } from './execution-ob
 import { FrameworkTransactions, gitCommandReceiptPath } from './command-transactions.js'
 import type { ObservedInstance } from './instances.js'
 import { FrameworkArtifacts } from './artifacts.js'
-import { type CleanupRecord, FrameworkCleaner, type CleanupObservation, readTaskCleanupRecord } from './cleaner.js'
+import { FrameworkCleaner, type CleanupObservation, readTaskCleanupRecord } from './cleaner.js'
 import { FrameworkConversation, isLocalConversationSignal, ownsGitConversationPublication, localForegroundRoleRecordPath, scopedLocalForegroundSourceNotification, type ConversationSend } from './conversation.js'
 import { localUpgradeMappingKey, type LocalUpgradeMapping } from './local-upgrade-mapping.js'
 import type { ManualConversationCleanupPreview } from './manual-cleanup.js'
 import { FrameworkHostLoop, helperSignalWakeHash, type RoleWake, type TaskRoleNotification, type DirectRoleNotification } from './host-loop.js'
 import { installFrameworkRoleTools, parseDirectSignal, signalWorkerId, workerPaths, type FrameworkRoleBinding, type FrameworkRoleServices, type PlannerWorkerExecutions, type HelperRestoreInput, type HelperRepairAttempt } from './role-tools.js'
 import { withReevaluatedFileTarget } from './file-read-observation.js'
-import { foregroundTaskSignal, parseForegroundTaskSignal, taskArchiveOwnsPath, taskArchiveSelection, paths, readJson, readMemberStatus, taskIdentity, taskLifecycle, taskLifecycleKey, assertTaskLifecycle, checkTaskLifecycle, isTerminalTask, encodeJson, type TaskMetadata, type MemberStatus } from './task-files.js'
-import { FilesConflictError, FilesOutcomeUnknownError, GitFiles, withOperationChannel, withSnapshot, type FileChange, type FilesStore, type FilesSnapshot, type FilesReadRound } from './transactions.js'
+import { foregroundTaskSignal, parseForegroundTaskSignal, taskArchiveOwnsPath, taskArchiveSelection, paths, readJson, readMemberStatus, taskIdentity, taskLifecycle, taskLifecycleKey, assertTaskLifecycle, checkTaskLifecycle, isTerminalTask, encodeJson, type TaskMetadata } from './task-files.js'
+import { FilesConflictError, FilesOutcomeUnknownError, GitFiles, withOperationChannel, withSnapshot, type FileChange, type FileEntry, type FilesStore, type FilesSnapshot, type FilesReadRound } from './transactions.js'
 import {
   scanMemberRecovery, memberRecoveryEligible, createRecoveryWatch, dueRecoveryWatch,
   type RecoveryWatch, type MemberRecoveryInput, type WorkIdentity, type RecoveryRole
 } from './recovery.js'
 
 const hash = (value: string) => createHash('sha256').update(value).digest('hex')
+/** Batch exact-path metadata only inside one immutable Git snapshot. Directory
+ * reads remain lazy so the first error and all notice/change ordering stay at
+ * the same source occurrence as the former singleton queries. */
+function exactGitEntries(files: GitFiles, snapshot: FilesSnapshot, paths: readonly string[]): (path: string) => Promise<FileEntry | undefined> {
+  const selectedByDirectory = new Map<string, Set<string>>()
+  for (const path of paths) {
+    const directory = path.slice(0, path.lastIndexOf('/') + 1)
+    const selected = selectedByDirectory.get(directory) ?? new Set<string>()
+    selected.add(path); selectedByDirectory.set(directory, selected)
+  }
+  const reads = new Map<string, Promise<Map<string, FileEntry>>>()
+  return async path => {
+    const directory = path.slice(0, path.lastIndexOf('/') + 1)
+    let read = reads.get(directory)
+    if (!read) {
+      const selected = [...(selectedByDirectory.get(directory) ?? [path])].sort()
+      read = files.listDirectory(snapshot, directory, { paths: selected })
+        .then(entries => new Map(entries.map(entry => [entry.path, entry])))
+      reads.set(directory, read)
+    }
+    return (await read).get(path)
+  }
+}
+function lastTurnBoundary(events: readonly SessionEvent[]): SessionEvent | undefined {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index]
+    if (event.type === 'turn/start' || event.type === 'turn/end') return event
+  }
+}
 // AgentLoop emits runtime-context user messages even when the SessionEvent
 // source union was loaded without AgentLoop's separate type augmentation.
 const nativeSourceKind = (source: { kind: string } | undefined): string | undefined => source?.kind
@@ -630,7 +659,10 @@ export class FrameworkRoleRuntime {
     if (!Number.isSafeInteger(workerSeats) || workerSeats < 0) throw new Error('Worker seats must be a nonnegative integer.')
     const previous = this.config.workerSeats
     this.config.workerSeats = workerSeats
-    if ((previous === 0) === (workerSeats === 0) && !(workerSeats === 0 && retryBackgroundStop)) return Promise.resolve()
+    if ((previous === 0) === (workerSeats === 0) && !(workerSeats === 0 && retryBackgroundStop)) {
+      if (workerSeats > previous) this.startOwnedPump()
+      return Promise.resolve()
+    }
     // This is a user configuration transition, not a wait added to message dispatch.
     // Foreground keeps its existing Host driver and native execution throughout.
     return this.backgroundTransition = this.backgroundTransition.catch(() => {}).then(async () => {
@@ -652,11 +684,33 @@ export class FrameworkRoleRuntime {
         const failures = stopped.filter((result): result is PromiseRejectedResult => result.status === 'rejected').map(result => result.reason)
         if (failures.length) throw new AggregateError(failures, 'Some background executions did not finish closing.')
       } else {
-        const facts = await this.readStartupRecoveryFacts()
-        await Promise.all([...this.roleRecords.values()].filter(record => record.identity.role !== 'Foreground' && record.stopped && !record.businessTransferred)
-          .map(async record => this.startupRecovery({ taskId: await this.currentTask(record), workId: record.identity.workId, facts })))
+        const targets = [...this.roleRecords.values()].filter(record => record.identity.role !== 'Foreground' && record.stopped
+          && !record.businessTransferred && !record.released && !record.completedRound)
+        for (const record of targets) this.startMaintenance('worker-seat-resume:' + record.identity.executionId,
+          async () => { try { await this.resumeStoppedRole(record) } finally { this.startOwnedPump() } },
+          { identity: record.identity, stage: 'worker-seat-resume' })
         this.startOwnedPump()
       }
+    })
+  }
+  private async resumeStoppedRole(record: RoleRecord): Promise<void> {
+    await this.serialWork(record.identity.workId, async () => {
+      const current = this.roleRecords.get(record.identity.workId)
+      if (!current || current.identity.executionId !== record.identity.executionId || !current.stopped
+        || current.businessTransferred || current.released || current.completedRound) return
+      const original = current.delivery?.request ?? current.lastWake
+      if (!original) return
+      if (current.gitSettledWakeId === original.id) {
+        const mayHaveQuestion = !!current.identity.taskId && ['Planner', 'Worker', 'Recorder'].includes(current.identity.role)
+        if (!mayHaveQuestion || !(await new DshSessionReader(this.ctx).inspect(current.sessionId)).unansweredQuestionCallIds?.length) return
+      }
+      const request: RoleWake = {
+        ...original,
+        id: 'worker-seats-resume:' + current.identity.executionId,
+        reason: 'user-resume',
+        context: { ...original.context, userRequestedResume: true }
+      }
+      await this.arrangeNativeContinuation(current, request.context!, undefined, request.id, request, request)
     })
   }
   private backgroundDisabled(role: RoleWake['role']): boolean {
@@ -1036,8 +1090,9 @@ export class FrameworkRoleRuntime {
           // retaining local differences only where authority did not change.
           const merged: RoleRecord = { ...saved }
           if (same(previousBase)) for (const field of new Set([...Object.keys(live), ...Object.keys(previousBase)]) as Set<keyof RoleRecord>) {
-            if (field === 'gitSettledWakeId' || JSON.stringify(live[field]) === JSON.stringify(previousBase[field])
-              || JSON.stringify(saved[field]) !== JSON.stringify(previousBase[field])) continue
+            if (field === 'gitSettledWakeId') continue
+            const liveValue = JSON.stringify(live[field]), previousValue = JSON.stringify(previousBase[field])
+            if (liveValue === previousValue || JSON.stringify(saved[field]) !== previousValue) continue
             if (Object.hasOwn(live, field)) Object.assign(merged, { [field]: live[field] })
             else delete merged[field]
           }
@@ -1074,8 +1129,9 @@ export class FrameworkRoleRuntime {
           if ((current.stopped || current.stopIntent?.phase === 'disposed') && evidence.phase === 'stopping')
             throw new Error('A settled stop cannot regress to stopping.')
           const resolvesUnknown = evidence.phase === 'disposed' && evidence.jobs.length === 0 && current.stopIntent?.phase !== 'disposed'
-          if (JSON.stringify(current.stopIntent) === JSON.stringify(evidence)) return { target, write: false, value: current, result: { saved: current, retired: target === retiredKey } }
-          if (JSON.stringify(current.stopIntent) !== JSON.stringify(evidence) && JSON.stringify(current.stopIntent) !== JSON.stringify(base?.stopIntent))
+          const currentStopIntent = JSON.stringify(current.stopIntent), evidenceStopIntent = JSON.stringify(evidence)
+          if (currentStopIntent === evidenceStopIntent) return { target, write: false, value: current, result: { saved: current, retired: target === retiredKey } }
+          if (currentStopIntent !== JSON.stringify(base?.stopIntent))
             throw new Error('Stop evidence changed concurrently; reconcile its original producer.')
           const updated = ({ ...current, stopIntent: evidence, ...(resolvesUnknown ? { stopUnknown: undefined } : {}) })
           return { target, write: true, value: updated, result: { saved: updated, retired: target === retiredKey } }
@@ -1212,8 +1268,8 @@ export class FrameworkRoleRuntime {
         const accepted = await authority.updateWithReads<RoleRecord, boolean>(rolePath, closeWake ? [closeWake.key] : [], async (current, reads, snapshot) => {
           closedWake = undefined
           if (await this.taskRuntimeReleased(record.identity, snapshot)) return { write: false, result: false }
-          const same = JSON.stringify(current) === JSON.stringify(record)
-          if (!same && JSON.stringify(current) !== JSON.stringify(base)) throw new Error('Role authority changed since this operation observed it; re-evaluate the owned execution.')
+          const currentValue = JSON.stringify(current), same = currentValue === JSON.stringify(record)
+          if (!same && currentValue !== JSON.stringify(base)) throw new Error('Role authority changed since this operation observed it; re-evaluate the owned execution.')
           const changes: FileChange[] = []
           const wake = closeWake ? reads.get(closeWake.key) as WakeRecord | undefined : undefined
           if (closeWake && wake?.request.id === closeWake.requestId) {
@@ -1545,14 +1601,17 @@ export class FrameworkRoleRuntime {
       && taskLifecycle(delivery.request) === taskLifecycle(line.identity)
       && line.gitSettledWakeId !== delivery.request.id
   }
-  private occupiedWorkerSeats(excluding?: string, taskId?: string, directWorkId?: string): number {
+  private occupiedWorkerSeats(excluding?: string, taskId?: string, directWorkId?: string, recovering = false): number {
     // A direct Worker is its own short task; normal Workers share only their Task.
     const bucket = taskId ?? directWorkId ?? excluding
     const matches = (workId: string, task?: string) => bucket === undefined || (task ?? workId) === bucket
     const occupied = new Set([...this.workerAdmissions ?? []].filter(workId =>
       matches(workId, this.workerAdmissionTasks?.get(workId))))
-    for (const record of this.roleRecords.values()) if (this.workerSeatOccupied(record)
-      && matches(record.identity.workId, record.identity.taskId)) occupied.add(record.identity.workId)
+    for (const record of this.roleRecords.values()) {
+      const line = this.workerLineRecord(record)
+      if (recovering && line.stopped) continue
+      if (this.workerSeatOccupied(line) && matches(line.identity.workId, line.identity.taskId)) occupied.add(line.identity.workId)
+    }
     if (excluding) occupied.delete(excluding)
     return occupied.size
   }
@@ -2109,7 +2168,7 @@ export class FrameworkRoleRuntime {
       || state.held === true || state.ownershipHeld === true || (request.role === 'Foreground' && !!this.pendingForegroundResets?.size)
       || (!!record && !ownAdmission && (this.active(record) || request.role === 'Foreground' && record.completedRound && !record.stopped))
       || (!!record && !record.businessTransferred && !record.stopped && !!(record.stopIntent || record.stopUnknown || this.stopOperations?.has(JSON.stringify([key, record.identity.executionId]))))
-      || (request.role === 'Worker' && this.occupiedWorkerSeats(key, request.taskId, key) >= this.config.workerSeats)
+      || (request.role === 'Worker' && this.occupiedWorkerSeats(key, request.taskId, key, !!state.wake.recovery) >= this.config.workerSeats)
   }
   private markWakeNativeAccepted(key: string): void {
     const state = this.localWakeAdmissions.get(key)
@@ -2559,7 +2618,7 @@ export class FrameworkRoleRuntime {
           if (request.role === 'Worker') {
             // Reserve synchronously before any durable write or native factory await.
             // The same work owns one seat across opening, sending and active execution.
-            if (this.occupiedWorkerSeats(key, request.taskId) >= this.config.workerSeats) return
+            if (this.occupiedWorkerSeats(key, request.taskId, key, !!row.value.recovery) >= this.config.workerSeats) return
               ; (this.workerAdmissions ??= new Set()).add(key)
               ; (this.workerAdmissionTasks ??= new Map()).set(key, request.taskId ?? key)
           }
@@ -2674,7 +2733,7 @@ export class FrameworkRoleRuntime {
               async snapshot => await this.files.read(snapshot, path) === undefined ? [{ path, content: '' }] : [])
           }
           if (taskWorkspace) binding.taskWorkspace = taskWorkspace;
-          const resume = await this.gateway.exists(record.sessionId)
+          const resume = questionSession !== undefined || (!createdForAdmission && await this.gateway.exists(record.sessionId))
           if (this.closed) return
           if (await cancelledAdmission(true)) return
             ;
@@ -3239,9 +3298,12 @@ export class FrameworkRoleRuntime {
             inputs.push({ key, before: current, after, sources })
           }
           const changes: FileChange[] = []
+          const gitEntry = authority && this.files instanceof GitFiles ? exactGitEntries(this.files, snapshot,
+            inputs.flatMap(input => input.sources.map(source => source.path))) : undefined
           for (const input of inputs) {
             for (const source of authority ? input.sources : []) {
-              const actual = (await this.files.listDirectory(snapshot, source.path.slice(0, source.path.lastIndexOf('/') + 1), { paths: [source.path] })).find(item => item.path === source.path)
+              const actual = gitEntry ? await gitEntry(source.path)
+                : (await this.files.listDirectory(snapshot, source.path.slice(0, source.path.lastIndexOf('/') + 1), { paths: [source.path] })).find(item => item.path === source.path)
               if (actual?.version === source.version) { notices.observe(source); changes.push({ path: source.path, content: null }) }
             }
             if (authority) changes.push(input.after ? authority.change(input.key, input.after) : authority.deleteChange(input.key))
@@ -3368,9 +3430,10 @@ export class FrameworkRoleRuntime {
       await this.transactions.run(commandId, { signals }, { reevaluate: true, beforeAttempt: assertLiveOwner, taskOwner: this.taskCommandOwner(binding.taskId ? binding : wake) }, async (snapshot) => {
         if (binding.taskId ?? wake.taskId) await assertTaskLifecycle(this.files, snapshot, binding.taskId ?? wake.taskId!, binding);
         const changes: Array<{ path: string; content: null }> = []
+        const gitEntry = this.files instanceof GitFiles ? exactGitEntries(this.files, snapshot, sources.map(source => source.path)) : undefined
         for (const source of sources) {
-          const directory = source.path.slice(0, source.path.lastIndexOf('/') + 1)
-          const actual = (await this.files.listDirectory(snapshot, directory, { paths: [source.path] })).find(entry => entry.path === source.path)
+          const actual = gitEntry ? await gitEntry(source.path)
+            : (await this.files.listDirectory(snapshot, source.path.slice(0, source.path.lastIndexOf('/') + 1), { paths: [source.path] })).find(entry => entry.path === source.path)
           if (!actual) continue
           if (actual.version !== source.version) continue
           notices.observe(source)
@@ -3450,8 +3513,11 @@ signals: [...new Set([...claim.initialSignals, ...claim.sources.map(source => so
         if (binding.role === 'Worker' && !binding.direct) await this.assertWorkerOwnsBusiness(binding, snapshot)
         const selected = alreadyConsumed ? await this.notifications(snapshot, binding, taskId) : []
         const sources: Array<{ path: string; version: string }> = []
-        for (const path of [...new Set(selected)].sort()) {
+        const selectedPaths = [...new Set(selected)].sort()
+        const gitEntry = this.files instanceof GitFiles ? exactGitEntries(this.files, snapshot, selectedPaths) : undefined
+        for (const path of selectedPaths) {
           const source = this.files instanceof PhysicalLocalFiles ? await this.files.fileMetadata(path)
+            : gitEntry ? await gitEntry(path)
             : (await this.files.listDirectory(snapshot, path.slice(0, path.lastIndexOf('/') + 1), { paths: [path] })).find(item => item.path === path)
           if (source) sources.push({ path: source.path, version: source.version })
         }
@@ -3556,8 +3622,10 @@ executionId: binding.executionId, run: persistContext,
       await assertOwner(snapshot)
       if (claim.taskId) await assertTaskLifecycle(this.files, snapshot, claim.taskId, claim);
       const changes: FileChange[] = []
+      const gitEntry = this.files instanceof GitFiles ? exactGitEntries(this.files, snapshot, selectedSources.map(source => source.path)) : undefined
       for (const source of selectedSources) {
-        const current = (await this.files.listDirectory(snapshot, source.path.slice(0, source.path.lastIndexOf('/') + 1), { paths: [source.path] })).find(item => item.path === source.path)
+        const current = gitEntry ? await gitEntry(source.path)
+          : (await this.files.listDirectory(snapshot, source.path.slice(0, source.path.lastIndexOf('/') + 1), { paths: [source.path] })).find(item => item.path === source.path)
         if (current?.version === source.version) { notices.observe(source); changes.push({ path: source.path, content: null }) }
       }
       return changes
@@ -4579,7 +4647,7 @@ executionId: binding.executionId, run: persistContext,
         foregroundRoot: this.conversation.foregroundRoot,
         prepare: path => ['Foreground_List.md', 'Foreground_Cache.md'].some(name => path === this.conversation.foregroundRoot + '/' + name)
           ? this.conversation.prepare() : Promise.resolve(),
-        read: async (input, binding) => {
+        read: async (input) => {
           if (input.mode === 'search') return this.conversation.search(input.query ?? '', input.cursor, input.limit)
           if (input.mode === 'text') return this.conversation.readText(input.reference ?? '', input.cursor, input.limit)
           if (input.mode === 'message') return this.conversation.read(input.reference ?? '')
@@ -4663,7 +4731,7 @@ executionId: binding.executionId, run: persistContext,
           catch (error) { this.conversationError(error, binding, 'conversation-notification') }
           return { sent: true, messageId: input.id };
         },
-        claim: (input, binding) => this.consumeWakeSignals(binding)
+        claim: (_input, binding) => this.consumeWakeSignals(binding)
       },
       workspace: {
         instanceUUID: this.config.instanceUUID,
@@ -5077,7 +5145,7 @@ executionId: binding.executionId, run: persistContext,
     const actual = owned.actualAgent, events = actual.session.snapshotEvents()
     if ((record.identity.role === 'Foreground' || !!record.identity.taskId && (record.identity.role === 'Planner' || record.identity.role === 'Worker' || record.identity.role === 'Recorder'))
       && this.ctx.get('sessionProjections')?.snapshot(actual.session, ['userQuestions']).values.userQuestions?.active.length) return
-    const boundary = [...events].reverse().find(event => event.type === 'turn/start' || event.type === 'turn/end')
+    const boundary = lastTurnBoundary(events)
     if (boundary?.type !== 'turn/end' || boundary.data.reason.kind !== 'completed'
       || actual.inbox.nextTurn.length || actual.inbox.nextStep.length) {
       return;
@@ -5135,7 +5203,7 @@ executionId: binding.executionId, run: persistContext,
       || inspected.unresolvedToolCallIds.length || inspected.unansweredQuestionCallIds?.length
       || inspected.queuedInbox.nextTurn.length || inspected.queuedInbox.nextStep.length) return
     const events = await sessions.events(sessionId)
-    const boundary = [...events].reverse().find(event => event.type === 'turn/start' || event.type === 'turn/end')
+    const boundary = lastTurnBoundary(events)
     if (boundary?.type !== 'turn/end' || boundary.data.reason.kind !== 'completed' || boundary.data.turn !== inspected.lastTurn.turn
       || deriveNativeInputs(events, undefined, false).get(delivery.messageId)?.state !== 'consumed') return
     const round = { target: identity, sessionId, wakeId: delivery.request.id, turn: boundary.data.turn, endSequence: boundary.seq }
@@ -5171,7 +5239,7 @@ executionId: binding.executionId, run: persistContext,
     })) return
     const latest = this.roleRecords.get(workId)
     const live = this.ctx.sessions.get(SessionId(sessionId))
-    const liveBoundary = live && [...live.snapshotEvents()].reverse().find(event => event.type === 'turn/start' || event.type === 'turn/end')
+    const liveBoundary = live && lastTurnBoundary(live.snapshotEvents())
     if (this.closed || latest !== record || this.active(record) || live && liveBoundary?.seq !== boundary.seq) return
     return round
   }
@@ -5392,7 +5460,7 @@ executionId: binding.executionId, run: persistContext,
     if (record.identity.role !== 'Helper' || !record.delivery?.confirmed) return
     const request = record.delivery.request, currentOwner = this.roleRecords.get(record.identity.workId)
     if (currentOwner?.identity.executionId !== record.identity.executionId || currentOwner.sessionId !== record.sessionId) return
-    const boundary = [...events].reverse().find(event => event.type === 'turn/start' || event.type === 'turn/end')
+    const boundary = lastTurnBoundary(events)
     if (boundary?.type !== 'turn/end' || boundary.data.reason.kind !== 'completed'
       || deriveNativeInputs(events, undefined, false).get(record.delivery.messageId)?.state !== 'consumed') return
     const inputs = new Map([request, ...this.helperInputsFromEvents(events).filter(input => {
@@ -5623,6 +5691,7 @@ executionId: binding.executionId, run: persistContext,
         continue
       }
       if (record.identity.role === 'Foreground' && this.pendingForegroundResets?.size) continue
+      if (record.stopped && this.backgroundDisabled(record.identity.role)) continue
       if (this.workerLineRecord(record).businessTransferred || record.released) continue
       try {
         if (await this.diagnoseMissingTask(record)) {
@@ -6625,7 +6694,7 @@ executionId: binding.executionId, run: persistContext,
       throw error
     }
   }
-  private async cleanAt(task: TaskMetadata, snapshot: FilesSnapshot, observation: CleanupObservation): Promise<boolean> {
+  private async cleanAt(task: TaskMetadata, _snapshot: FilesSnapshot, observation: CleanupObservation): Promise<boolean> {
     if (task.parent) return false
     if (observation.status === 'not-requested' && !observation.error) { this.cleanupResidues.delete(task.taskId); return false }
     // Recorder's total Cleaner handoff is the cleanup request. Host starts

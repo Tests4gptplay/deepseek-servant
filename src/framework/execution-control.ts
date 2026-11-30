@@ -69,7 +69,7 @@ export class ExecutionControls {
   private readonly writes: Map<string, Promise<void>>
   /** Git scoped request address. Physical Local roles select taskRecordPath instead. */
   readonly recordPath: string
-  constructor(private readonly storage: StoragePort, scope: string, private readonly now = () => new Date().toISOString(), private readonly files?: FilesStore, private readonly releaseAuthority: StoragePort = storage, instanceUUID?: string, private readonly reportOldLocalControl?: (error: Error, taskId?: string) => void, private readonly oldLocalControlRecovered?: (taskId?: string) => void) {
+  constructor(private readonly storage: StoragePort, scope: string, private readonly now = () => new Date().toISOString(), private readonly files?: FilesStore, releaseAuthority: StoragePort = storage, instanceUUID?: string, private readonly reportOldLocalControl?: (error: Error, taskId?: string) => void, private readonly oldLocalControlRecovered?: (taskId?: string) => void) {
     this.scope = scope
     this.releaseHostKey = files ? taskArchiveHostKey(releaseAuthority instanceof GitAuthorityStore ? releaseAuthority.root : undefined, scope, instanceUUID) : undefined
     this.key = 'framework-user-controls/' + hash(scope)
@@ -139,9 +139,12 @@ export class ExecutionControls {
     if (candidate === undefined) return
     if (!candidate || candidate.taskId !== identity.taskId || taskLifecycle(candidate)
       || !['running', 'paused', 'cancelled'].includes(candidate.intent)
-      || typeof candidate.commandId !== 'string' || !candidate.commandId || typeof candidate.requestedAt !== 'string'
-      || state.commands[hash(candidate.commandId)]?.signature !== JSON.stringify(['task', identity.taskId, candidate.intent])
-      || JSON.stringify(state.commands[hash(candidate.commandId)]?.value) !== JSON.stringify(candidate)) {
+      || typeof candidate.commandId !== 'string' || !candidate.commandId || typeof candidate.requestedAt !== 'string') {
+      this.oldLocalControlIssue('The addressed original Task command does not match its saved identity.', identity.taskId); return
+    }
+    const command = state.commands[hash(candidate.commandId)]
+    if (command?.signature !== JSON.stringify(['task', identity.taskId, candidate.intent])
+      || JSON.stringify(command.value) !== JSON.stringify(candidate)) {
       this.oldLocalControlIssue('The addressed original Task command does not match its saved identity.', identity.taskId); return
     }
     this.clearOldLocalControlIssue(identity.taskId)
@@ -486,14 +489,14 @@ export class ExecutionControls {
   settleExecution(commandId: string, target: string | ExecutionStopRequest, result: ExecutionStopResult): Promise<ExecutionStopControl | undefined> {
     const executionId = typeof target === 'string' ? target : target.executionId
     if (this.files instanceof PhysicalLocalFiles && typeof target !== 'string' && target.taskId) return this.physicalTaskUpdate(target.taskId, state => {
-      const current = state.executions[hash(executionId)]
+      const executionKey = hash(executionId), current = state.executions[executionKey]
       if (!current || current.commandId !== commandId) return { value: current }
       if (current.taskId !== target.taskId || taskLifecycle(current) !== taskLifecycle(target)) throw new Error('Stop result belongs to another Task lifecycle.')
       const value = { ...current, result: structuredClone(result) }
       const receipt = state.commands[hash(commandId)]
       const encoded = JSON.stringify(value)
       if (JSON.stringify(current) === encoded && (!receipt || JSON.stringify(receipt.value) === encoded)) return { value: current }
-      state.executions[hash(executionId)] = value
+      state.executions[executionKey] = value
       if (receipt) receipt.value = value
       return { value, write: true }
     }, [{ executionId }])
@@ -601,7 +604,8 @@ export class ExecutionControls {
       commands: Object.fromEntries(Object.entries(state.commands).filter(([, row]) => row.value.taskId === taskId && (row.value.lifecycleId ?? '') === lifecycleId)),
       executions: Object.fromEntries(Object.entries(state.executions).filter(([, value]) => value.taskId === taskId && (value.lifecycleId ?? '') === lifecycleId).map(([key, value]) => [key, structuredClone(value)]))
     }))
-    if (JSON.stringify(state.tasks[hash(taskKey)]) === JSON.stringify(plan.task)) delete state.tasks[hash(taskKey)]
+    const savedTaskKey = hash(taskKey)
+    if (JSON.stringify(state.tasks[savedTaskKey]) === JSON.stringify(plan.task)) delete state.tasks[savedTaskKey]
     for (const [key, value] of Object.entries(plan.executions)) {
       const current = state.executions[key]
       if (current && current.commandId === value.commandId && current.workId === value.workId && current.executionId === value.executionId

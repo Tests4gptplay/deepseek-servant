@@ -6,7 +6,6 @@ export interface SkillReadBase { id: string; path: string; revision: string; tex
 export interface SkillCreationBase { path: string; revision: string; text: null; kind: 'creation-precondition' }
 export type SkillMergeBase = SkillReadBase | SkillCreationBase
 export const isSkillFile = (path: string): boolean => path.startsWith('skills/') && path.split('/').length >= 3
-export const skillTextHash = (text: string | null): string | null => text === null ? null : createHash('sha256').update(text).digest('hex')
 
 /** Only complete text actually returned to this Agent is eligible. Never filled
  * by a catalog scan, an internal native projection read, or save-time snapshot.
@@ -44,6 +43,20 @@ function edits(base: readonly string[], next: readonly string[]): Edit[] {
   while (prefix < base.length && prefix < next.length && base[prefix] === next[prefix]) prefix++
   while (suffix < base.length - prefix && suffix < next.length - prefix && base[base.length - suffix - 1] === next[next.length - suffix - 1]) suffix++
   const aEnd = base.length - suffix, bEnd = next.length - suffix
+  // With no line shared by the remaining ranges the exact LCS is empty, so
+  // Hirschberg would emit this same single replacement after scanning the
+  // whole product. Prove that case in linear time without changing tie rules.
+  if (prefix < aEnd && prefix < bEnd) {
+    const indexBase = aEnd - prefix <= bEnd - prefix
+    const indexed = indexBase ? base : next, indexedEnd = indexBase ? aEnd : bEnd
+    const scanned = indexBase ? next : base, scannedEnd = indexBase ? bEnd : aEnd
+    const candidates = new Set<string>()
+    for (let index = prefix; index < indexedEnd; index++) candidates.add(indexed[index]!)
+    let shared = false
+    for (let index = prefix; index < scannedEnd; index++) if (candidates.has(scanned[index]!)) { shared = true; break }
+    if (!shared)
+      return [{ start: prefix, end: aEnd, lines: next.slice(prefix, bEnd) }]
+  }
   const row = (aStart: number, aEnd: number, bStart: number, bEnd: number, reverse: boolean): Uint32Array => {
     const width = bEnd - bStart, lengths = new Uint32Array(width + 1)
     for (let i = 0; i < aEnd - aStart; i++) {

@@ -260,8 +260,10 @@ export async function prepareRecorderRetention(files: FilesStore, snapshot: File
           const sourceHash = verified[oldPath], targetHash = verified[newPath]
           if (sourceHash === undefined && targetHash === undefined) continue
           const bytes = await read(newPath)
-          if (bytes === undefined || sourceHash !== undefined && sourceHash !== hash(bytes)
-            || targetHash !== undefined && targetHash !== hash(bytes))
+          if (bytes === undefined) throw new Error('Ancestor retained reference verification conflicts: ' + newPath)
+          const actualHash = hash(bytes)
+          if (sourceHash !== undefined && sourceHash !== actualHash
+            || targetHash !== undefined && targetHash !== actualHash)
             throw new Error('Ancestor retained reference verification conflicts: ' + newPath)
           if (sourceHash !== undefined) { verified[newPath] = sourceHash; delete verified[oldPath] }
         }
@@ -464,7 +466,8 @@ export async function resolveChildResultReferences(files: FilesStore, snapshot: 
   if (parent.route !== 'O' || !references.length) return [...references]
   const replacements = new Map<string, string>()
   for (const child of (await readFamily()).slice(1)) {
-    const selected = references.filter(path => taskWorkingRoots(child).some(root => within(path, root)) || path === child.sourcePath)
+    const workingRoots = taskWorkingRoots(child)
+    const selected = references.filter(path => workingRoots.some(root => within(path, root)) || path === child.sourcePath)
     if (!selected.length) continue
     const retentionPath = paths.archive(child) + '/retention.json'
     const readRetention = () => readJson<RetentionManifest>(files, snapshot, retentionPath)

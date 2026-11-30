@@ -226,7 +226,9 @@ export class FrameworkTransactions {
   }
   private retainGitHandle(): void { const handles = taskAttemptHandles.get(this.records) ?? new Set(); handles.add(this); taskAttemptHandles.set(this.records, handles) }
   private releaseGitHandleIfIdle(): void {
-    if (![...this.gitAttempts.values(), ...this.gitInputGuards.values()].some(entry => entry.owner)) taskAttemptHandles.get(this.records)?.delete(this)
+    for (const entry of this.gitAttempts.values()) if (entry.owner) return
+    for (const entry of this.gitInputGuards.values()) if (entry.owner) return
+    taskAttemptHandles.get(this.records)?.delete(this)
   }
   /** Exact successful native calls only; the caller owns their persisted result evidence.
    * Return changes for an already-needed publication, never start a cleanup write. */

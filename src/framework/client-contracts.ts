@@ -4,7 +4,7 @@ import type { DshForegroundProcessGroup } from '../adapters/dsh/foreground-proce
 import { frameworkErrorText } from './client-error.js'
 import type { SafetyPresentation } from './safety-net.js'
 import type { StorageUsageStats } from '../contracts/retention.js'
-import type { ManualTaskCleanupPreview, ManualFileCleanupPreview, ManualConversationCleanupPreview, ManualCleanupResult } from './manual-cleanup.js'
+import type { ManualTaskCleanupPreview, ManualFileCleanupPreview, ManualConversationCleanupPreview, ManualAllCleanupPreview, ManualCleanupResult } from './manual-cleanup.js'
 import type { FrameworkKnowledge, KnowledgeEdit } from './knowledge.js'
 export type FrameworkMode = 'local' | 'git'
 export interface FrameworkTaskStateCursor { owner: string; generation: number }
@@ -124,12 +124,14 @@ export interface FrameworkClientApi {
   maintenanceView(input: { mode: 'local'; storageScope?: string }): Promise<{ localDirectory: string; recordsDirectory?: string; nativeDirectory?: string; debugDirectory?: string; usage: StorageUsageStats }>
   openMaintenancePath(input: { mode: 'local'; storageScope?: string; target: 'records' | 'native-logs' | 'debug' }): Promise<{ path: string }>
   exportRecords(input: { mode: 'local'; storageScope?: string; recordPath?: string; taskId?: string; migrationId?: string; oldTaskId?: string }): Promise<{ path: string; sha256: string; bytes: number }>
-  cleanupPreview(input: { mode: 'local'; storageScope?: string; action?: 'tasks' | 'conversation' | 'planning' | 'debug' }): Promise<ManualTaskCleanupPreview | ManualFileCleanupPreview | ManualConversationCleanupPreview>
+  cleanupPreview(input: { mode: 'local'; storageScope?: string; action?: 'tasks' | 'conversation' | 'planning' | 'debug' | 'archives' | 'all' }): Promise<ManualTaskCleanupPreview | ManualFileCleanupPreview | ManualConversationCleanupPreview | ManualAllCleanupPreview>
   cleanupRecords(input: { mode: 'local'; storageScope?: string; commandId: string } & (
     { action: 'tasks'; preview: ManualTaskCleanupPreview; confirmation: 'clear-ended-task-records' }
     | { action: 'conversation'; preview: ManualConversationCleanupPreview; confirmation: 'clear-foreground-conversation' }
     | { action: 'planning'; preview?: ManualFileCleanupPreview; confirmation: 'clear-work-planning-notes' }
-    | { action: 'debug'; preview: ManualFileCleanupPreview; confirmation: 'clear-debug-records' })): Promise<ManualCleanupResult>
+    | { action: 'archives'; preview: ManualFileCleanupPreview; confirmation: 'clear-task-archives' }
+    | { action: 'debug'; preview: ManualFileCleanupPreview; confirmation: 'clear-debug-records' }
+    | { action: 'all'; preview: ManualAllCleanupPreview; confirmation: 'clear-all-records' })): Promise<ManualCleanupResult>
   view(input: { mode?: FrameworkMode; includeArchives?: boolean; headerOnly?: boolean; panelsOnly?: boolean; refreshOriginalTasks?: boolean }, signal?: AbortSignal): Promise<FrameworkClientView>
   history(input: { mode: FrameworkMode; collaborationId: string; storageScope?: string; beforeId?: string; afterId?: string; date?: string; limit: number; live?: boolean }, signal?: AbortSignal): Promise<{ messages: FrameworkClientMessage[]; processGroups?: FrameworkClientProcessGroup[]; moreBefore?: string; moreAfter?: string; revision: string; order: string[]; selectedIds?: string[]; missingBodies?: Array<{ id: string; path: string }>; storageScope?: string; reset?: boolean; day?: string; cursor?: string }>
   send(input: FrameworkSendInput): Promise<{ storageScope: string }>
@@ -438,15 +440,13 @@ export class FrameworkClientController {
     void this.refreshMessages().catch(() => {})
     const targetMode = mode ?? this.current.value?.activeMode
     let request: Promise<FrameworkClientView>
-    let hydration: typeof this.viewRead
     const currentHeader = this.current.value!
     const existing = this.viewRead
     if (existing && existing.mode === targetMode && existing.revision === currentHeader.revision
       && existing.collaborationId === currentHeader.collaborationId) {
-      hydration = existing
-      hydration.dirty = true; hydration.includeArchives ||= includeArchives; hydration.refreshOriginalTasks ||= refreshOriginalTasks
-      hydration.publish = publishHeader; hydration.isCurrent = isCurrent
-      request = hydration.promise
+      existing.dirty = true; existing.includeArchives ||= includeArchives; existing.refreshOriginalTasks ||= refreshOriginalTasks
+      existing.publish = publishHeader; existing.isCurrent = isCurrent
+      request = existing.promise
     } else {
       existing?.controller.abort()
       const owned = { controller: new AbortController(), mode: targetMode, revision: currentHeader.revision, collaborationId: currentHeader.collaborationId,
@@ -457,7 +457,7 @@ export class FrameworkClientController {
         && current.collaborationId === owned.collaborationId }
       // Register ownership before invoking API callbacks. Each completed read is
       // visible immediately; only actual invalidations request another read.
-      this.viewRead = owned; hydration = owned
+      this.viewRead = owned
       owned.promise = Promise.resolve().then(async () => {
         let result = currentHeader, published = !firstAcquisition && !hydrate
         try {
@@ -487,8 +487,9 @@ export class FrameworkClientController {
       })
       request = owned.promise
     }
-    const panels = await request
-    return this.refreshView(panels, includeArchives || !!hydration?.includeArchives)
+    // The owned request normalizes every eligible response before resolving.
+    // A waiter must not rebuild that projection and reapply all Task overlays.
+    return await request
   })
   private refreshView(value: FrameworkClientView, includeArchives: boolean, previousLoaded = true): FrameworkClientView {
     const current = this.current.value, fresh = { ...value, messages: [] as FrameworkClientMessage[], pageBefore: undefined as string | undefined,
@@ -554,14 +555,18 @@ export class FrameworkClientController {
     if (!owner.current()) return
     const current = this.current.value!, scope = page.storageScope ?? owner.storageScope
     if (current.storageScope !== undefined && scope !== current.storageScope) return
-    if (!Array.isArray(page.order) || page.messages.some(message => !page.order.includes(message.id))) throw new Error('Conversation read is missing its authoritative index.')
+    if (!Array.isArray(page.order)) throw new Error('Conversation read is missing its authoritative index.')
+    const pageOrder = new Set(page.order)
+    if (page.messages.some(message => !pageOrder.has(message.id))) throw new Error('Conversation read is missing its authoritative index.')
     let local: typeof this.localMessageAuthority
     if (owner.mode === 'local') {
+      let localOrder: Set<string> | undefined
       local = this.localMessageAuthority?.key === owner.key ? this.localMessageAuthority : undefined
       if (!local || sequence >= local.sequence) {
         local = this.localMessageAuthority = { key: owner.key, sequence, order: [...page.order], originals: new Map(local?.originals), missing: new Map(local?.missing), latest: local?.latest }
-        for (const id of local.originals.keys()) if (!local.order.includes(id)) local.originals.delete(id)
-        for (const id of local.missing.keys()) if (!local.order.includes(id)) local.missing.delete(id)
+        localOrder = new Set(local.order)
+        for (const id of local.originals.keys()) if (!localOrder.has(id)) local.originals.delete(id)
+        for (const id of local.missing.keys()) if (!localOrder.has(id)) local.missing.delete(id)
         for (const missing of page.missingBodies ?? []) { local.originals.delete(missing.id); local.missing.set(missing.id, missing) }
         for (const message of page.messages) { local.originals.set(message.id, structuredClone(message)); local.missing.delete(message.id) }
       }
@@ -571,8 +576,9 @@ export class FrameworkClientController {
       // A manual Latest selection may use an even later latest page already
       // received while a historical window was selected. No extra read is needed.
       if (stale && intent === 'latest' && local.latest && local.latest.sequence > sequence) page = local.latest.page
-      for (const message of page.messages) if (local.order.includes(message.id) && !local.originals.has(message.id) && !local.missing.has(message.id)) local.originals.set(message.id, structuredClone(message))
-      for (const missing of page.missingBodies ?? []) if (local.order.includes(missing.id) && !local.originals.has(missing.id) && !local.missing.has(missing.id)) local.missing.set(missing.id, missing)
+      localOrder ??= new Set(local.order)
+      for (const message of page.messages) if (localOrder.has(message.id) && !local.originals.has(message.id) && !local.missing.has(message.id)) local.originals.set(message.id, structuredClone(message))
+      for (const missing of page.missingBodies ?? []) if (localOrder.has(missing.id) && !local.originals.has(missing.id) && !local.missing.has(missing.id)) local.missing.set(missing.id, missing)
       if (stale) {
         // A newer real read may have found the body missing or replaced. The
         // existing request authority owns both observations until old reads end.
@@ -589,12 +595,13 @@ export class FrameworkClientController {
     const liveOrder = intent === 'older' && page.day !== undefined
       ? historyOrders?.get(page.day) ?? (this.liveMessageView?.key === owner.key && this.liveMessageView.day === page.day ? this.liveMessageView.order : undefined) : undefined
     const order = local?.order ?? liveOrder ?? page.order
+    const orderIds = order === page.order ? pageOrder : new Set(order)
     const keep = intent === 'append' || intent === 'live-tail' || intent === 'older' || (intent === 'latest' && (current.historyWindow || this.expandedHistory.has(frameworkScopeKey(current.activeMode, current.collaborationId, current.storageScope))))
     const rows = new Map((keep ? current.messages : []).map(message => [message.id, message]))
     if (!(current.historyWindow && (intent === 'latest' || intent === 'append'))) for (const message of page.messages) {
-      if (liveOrder && (!order.includes(message.id) || rows.has(message.id))) continue
+      if (liveOrder && (!orderIds.has(message.id) || rows.has(message.id))) continue
       if (owner.mode === 'git' && page.day !== undefined) this.messageDays.set(message, page.day)
-      if (local && !order.includes(message.id)) continue
+      if (local && !orderIds.has(message.id)) continue
       rows.set(message.id, local?.originals.get(message.id) ?? message)
     }
     for (const missing of page.missingBodies ?? []) rows.delete(missing.id)
@@ -625,7 +632,7 @@ export class FrameworkClientController {
         processes.set(group.id, newerLocalProcesses?.get(group.id) ?? (local && sequence < local.sequence ? processes.get(group.id) ?? group : group))
       }
     }
-    const retainedCursor = (cursor?: string) => owner.mode === 'git' ? cursor : cursor && order.includes(cursor) ? cursor : undefined
+    const retainedCursor = (cursor?: string) => owner.mode === 'git' ? cursor : cursor && orderIds.has(cursor) ? cursor : undefined
     const beforeDay = current.pageBefore && /^day:(\d{4}-\d{2}-\d{2}):/.exec(current.pageBefore)?.[1]
     const cursors = intent === 'live-tail' ? { pageBefore: page.messages.length && (!current.pageBefore || beforeDay && page.day && beforeDay > page.day)
       ? page.moreBefore : current.pageBefore, pageAfter: current.pageAfter } : intent === 'append' ? { pageBefore: owner.mode === 'git' && !current.messages.length && !current.historyWindow

@@ -1,6 +1,11 @@
-# 候选测试文档
+# 测试与验收记录
 
-## 当前候选10
+## 0.5.6 验收
+
+- [复杂任务部署、Local/Git 压力与重启验收](0.5.6-complex-acceptance.md)
+- [0.5.6 脱敏机器可读结果](evidence/0.5.6-complex-acceptance.json)
+
+## 历史候选10
 
 - [模型 Auto 修复与本轮验证](MODEL-AUTO-CANDIDATE10.md)
 - [候选10下载、安装与增量验收](../../test-artifacts/candidate10/INSTALL.md)

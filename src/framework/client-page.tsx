@@ -84,7 +84,8 @@ export function FrameworkPage(props: FrameworkPageProps) {
   const selectedAttachments = attachmentDrafts.selections(scope)
   const attachmentInput = useRef<HTMLInputElement>(null)
   const attachmentPickerScope = useRef<string>()
-  const composerSending = controller.pendingDrafts().some(item => item.state === 'sending'
+  const pendingDrafts = controller.pendingDrafts()
+  const composerSending = pendingDrafts.some(item => item.state === 'sending'
     && item.input.text === draft && item.input.recipient === recipient && item.input.replyTo === replyTo
     && sameAttachmentReferences(item.input.attachments, selectedAttachments.map(row => row.reference!).filter(Boolean)))
   const [attachmentDownload, setAttachmentDownload] = useState<{ reference: ConversationAttachmentReference; downloadUrl?: string; failed?: boolean; capability?: 'client-memory' }>()
@@ -325,7 +326,7 @@ export function FrameworkPage(props: FrameworkPageProps) {
       if (sameDocumentScope()) setExported(result.path)
     } catch (reason) { if (sameDocumentScope()) setError(frameworkErrorText(reason)) }
   }
-  const pending = controller.pendingDrafts().filter(item => item.input.mode === 'local')
+  const pending = pendingDrafts.filter(item => item.input.mode === 'local')
   const visibleMessages = useMemo(() => view?.messages.filter((message) => message.role !== "system" || message.source === "deepseek-servant-status") ?? [], [view?.messages]);
   const liveProcessesVisible = props.transportConnected !== false && !changingMode && !snapshot.error && !!view?.foregroundProcessing;
   const processGroups = useMemo(() => {
@@ -365,8 +366,9 @@ export function FrameworkPage(props: FrameworkPageProps) {
     return { before, after, tail, count };
   }, [visibleMessages, view?.processGroups, view?.foregroundProcessGroups, view?.historyWindow, liveProcessesVisible]);
   const turns = useMemo(() => conversationTurns(visibleMessages), [visibleMessages]);
+  const turnIds = useMemo(() => new Set(turns.map((turn) => turn.anchorId)), [turns]);
   const [activeTurnId, setActiveTurnId] = useState<string>();
-  const messagesById = new Map(visibleMessages.map((message) => [message.id, message]));
+  const messagesById = useMemo(() => new Map(visibleMessages.map((message) => [message.id, message])), [visibleMessages]);
   const replyPreview = (id: string) => {
     const original = messagesById.get(id);
     return original ? frameworkReplyPreview(original.text) || original.attachments?.map(item => item.name).join(', ') || tr("\u7A7A\u6D88\u606F", "Empty message") : tr("\u539F\u6D88\u606F\u672A\u52A0\u8F7D", "Original message not loaded");
@@ -406,11 +408,11 @@ export function FrameworkPage(props: FrameworkPageProps) {
       setActiveTurnId(turns.at(-1)?.anchorId);
       return;
     }
-    const ids = new Set(turns.map((turn) => turn.anchorId)), top = element.getBoundingClientRect().top + 24;
+    const top = element.getBoundingClientRect().top + 24;
     let active = turns[0].anchorId;
     for (const row of element.querySelectorAll<HTMLElement>("[data-message-id]")) {
       if (row.getBoundingClientRect().top > top) break;
-      if (ids.has(row.dataset.messageId!)) active = row.dataset.messageId!;
+      if (turnIds.has(row.dataset.messageId!)) active = row.dataset.messageId!;
     }
     setActiveTurnId(active);
   };
