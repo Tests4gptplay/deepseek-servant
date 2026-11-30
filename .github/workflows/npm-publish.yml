@@ -65,7 +65,9 @@ jobs:
           base = Path('staging/package')
           p = base / 'package.json'
           manifest = json.loads(p.read_bytes())
-          assert manifest['name'] == 'deepseek-servant' and manifest['version'] == version and manifest.pop('private') is True
+          assert manifest['name'] == 'deepseek-servant' and manifest['version'] == version
+          had_private = 'private' in manifest
+          manifest.pop('private', None)
           if name != 'deepseek-servant':
               assert name == '@tests4gptplay/deepseek-servant'
               manifest['name'] = name
@@ -85,7 +87,8 @@ jobs:
                       assert content.count(original) == 1, filename
                       content = content.replace(original, replacement)
                   target.write_bytes(content)
-          p.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+          if had_private or name != 'deepseek-servant':
+              p.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
           PY
           (cd staging/package && npm pack --offline --ignore-scripts --pack-destination ../../dist)
           python3 - <<'PY'
@@ -103,12 +106,15 @@ jobs:
           assert old.keys() == new.keys()
           changed = {n for n in old if old[n] != new[n]}
           scoped = os.environ['DSS_PACKAGE'].startswith('@')
-          assert changed == ({'package/package.json', 'package/cordis.patch.yml', 'package/lib/client.js'} if scoped else {'package/package.json'}), changed
+          expected = json.loads(old['package/package.json'])
+          expected_changes = {'package/package.json'} if 'private' in expected else set()
+          if scoped:
+              expected_changes.update({'package/package.json', 'package/cordis.patch.yml', 'package/lib/client.js'})
+          assert changed == expected_changes, changed
           for n in new:
               assert new[n] == Path('staging', n).read_bytes(), n
           actual = json.loads(new['package/package.json'])
-          expected = json.loads(old['package/package.json'])
-          del expected['private']
+          expected.pop('private', None)
           if scoped:
               expected['name'] = '@tests4gptplay/deepseek-servant'
               expected['publishConfig'] = {'access': 'public'}
