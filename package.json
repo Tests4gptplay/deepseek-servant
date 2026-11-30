@@ -26,9 +26,6 @@
     "LICENSE",
     "NOTICE",
     "./README.md",
-    "CHANGELOG.md",
-    "docs/releases/0.5.6.md",
-    "docs/releases/0.5.6.en.md",
     "README.en.md",
     "SPONSOR.md",
     "PRIVATE_GIT.md",
@@ -59,10 +56,6 @@
     "upgrades/g09-skills-once.json",
     "python/bundled_runtime.py",
     "python/vendor",
-    "docs/releases/0.5.0.md",
-    "docs/testing/0.5.0.md",
-    "docs/releases/0.5.1.md",
-    "docs/testing/0.5.1.md",
     "docs/images/deepseek-servant-maids-duo.webp"
   ],
   "dsh": {
