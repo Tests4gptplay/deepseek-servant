@@ -103,7 +103,7 @@ github:Tests4gptplay/deepseek-servant#v0.6.0
 
 也可从 [0.6.0 正式发行页](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.6.0) 下载 [`deepseek-servant-0.6.0.tgz`](https://github.com/Tests4gptplay/deepseek-servant/releases/download/v0.6.0/deepseek-servant-0.6.0.tgz)。npm 安装入口继续使用 `deepseek-servant` 或 `@tests4gptplay/deepseek-servant`，可用版本以 [deepseek-servant](https://www.npmjs.com/package/deepseek-servant) · [@tests4gptplay/deepseek-servant](https://www.npmjs.com/package/@tests4gptplay/deepseek-servant) 页面为准。
 
-### 第一次使用### 第一次使用
+### 第一次使用
 
 1. 安装并启用后，从侧栏打开 **DeepSeek Servant**，选择可用模型与工作区。
 2. 说明目标、交付物和验收要求。前台确认需求，Planner 拆分和检查工作，Worker 在指定工作区执行。
