@@ -82,7 +82,7 @@ In DSH, choose **Plugins → Add plugin** and enter `github:Tests4gptplay/deepse
 
 See [Installation & upgrade](docs/INSTALLATION.md) for Desktop / Web instructions and upgrade guidance.
 
-### Getting started### Getting started
+### Getting started
 
 1. Install and enable the plugin, open **DeepSeek Servant** from the DSH sidebar, and select an available model and workspace.
 2. Describe your goal, deliverables and acceptance criteria. The foreground assistant discusses the requirements, the Planner organizes and reviews the work, and Workers execute in the selected workspace.
