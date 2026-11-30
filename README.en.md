@@ -2,6 +2,8 @@
 
 [简体中文](https://github.com/Tests4gptplay/deepseek-servant/blob/main/README.md)
 
+[Installation](#installation--use) · [0.6.0 release](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.6.0) · [0.6.0 release notes](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/releases/0.6.0.en.md) · [DSS Showcase](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/showcase/README.en.md)
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/Tests4gptplay/deepseek-servant/v0.3.0/docs/images/deepseek-servant-maids-duo.webp" alt="DeepSeek Servant character artwork">
 </p>
@@ -31,6 +33,15 @@ The two independently developed projects show **architectural convergence** in s
 - **Conversations, history and results:** Continue discussing ongoing work, add requirements, revisit conversations by date, browse task history and open results or saved attachments.
 - **Working memory and skills:** Save and revisit task records, planning notes and knowledge, and accumulate reusable skills. Local mode provides categorized record cleanup, direct archive-root cleanup, a consolidated Clear all action and explicit task reset.
 
+## What’s new in 0.6.0
+
+- **Per-role background models:** Choose models separately for Organizer, Planner, Worker, Recorder and Helper. Roles without an override follow the foreground model.
+- **Worker lifecycle controls:** Optional soft and hard limits support orderly progress handoff and continuation. Leaving both fields empty keeps the previous unlimited behavior.
+- **Reliable continuation:** Persisted seat recovery is deduplicated, and Local roles read new messages through the DSH Session projection while retaining the original task, context and accepted results.
+- **Public Showcase:** The Crown and Morning Star long-running task delivers Windows, Linux and Web player packages together with the complete Godot source project.
+
+[Release notes](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/releases/0.6.0.en.md) · [Worker lifecycle acceptance record](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/testing/0.6.0-worker-lifecycle-acceptance.md) · [Crown and Morning Star Showcase](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/showcase/crown-and-morning-star/README.en.md) · [Download 0.6.0](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.6.0)
+
 ## What’s new in 0.5.6
 
 - **Record management:** Direct archive-root cleanup, separate work lists/caches and heartbeat records, and a consolidated Clear all action.
@@ -39,13 +50,6 @@ The two independently developed projects show **architectural convergence** in s
 - **Code and distribution:** Remove unreferenced legacy implementation and align public package metadata with the publishing workflow.
 
 [Release notes](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.6.en.md) · [Complex-task and stress verification](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.6-complex-acceptance.md) · [Download 0.5.6](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.6)
-
-## What’s new in 0.6.0 (development)
-
-- **Per-role background models:** Choose models separately for Organizer, Planner, Worker, Recorder and Helper. Roles without an override follow the foreground model.
-- **Worker lifecycle controls:** At the soft limit, a Worker organizes its progress and prepares a W2W handoff, while retaining the option to finish and deliver directly to the Planner when appropriate. At the hard limit, the Host takes over the current Worker and performs a W2W handoff. Either limit can be left unset.
-
-[Worker lifecycle acceptance record (Chinese)](https://github.com/Tests4gptplay/deepseek-servant/blob/codex/0.6.0-role-models/docs/testing/0.6.0-worker-lifecycle-acceptance.md)
 
 ## What’s new in 0.5.5
 
@@ -74,11 +78,11 @@ Search tasks and archives by title or ID, with newest tasks first when creation 
 
 ## Installation & use
 
-In DSH, choose **Plugins → Add plugin** and enter `github:Tests4gptplay/deepseek-servant#v0.5.6`, or use `deepseek-servant-0.5.6.tgz` from the [0.5.6 GitHub release](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.6). For npm installation, enter `deepseek-servant` or `@tests4gptplay/deepseek-servant` in the same field; available versions are shown on [deepseek-servant](https://www.npmjs.com/package/deepseek-servant) and [@tests4gptplay/deepseek-servant](https://www.npmjs.com/package/@tests4gptplay/deepseek-servant).
+In DSH, choose **Plugins → Add plugin** and enter `github:Tests4gptplay/deepseek-servant#v0.6.0`, or download [`deepseek-servant-0.6.0.tgz`](https://github.com/Tests4gptplay/deepseek-servant/releases/download/v0.6.0/deepseek-servant-0.6.0.tgz) from the [0.6.0 GitHub release](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.6.0). The npm installation names remain `deepseek-servant` and `@tests4gptplay/deepseek-servant`; see their package pages for currently available npm versions.
 
-See [Installation & upgrade](docs/INSTALLATION.md) for installation sources, Desktop / Web instructions and upgrade guidance. The linked guide is in Chinese.
+See [Installation & upgrade](docs/INSTALLATION.md) for Desktop / Web instructions and upgrade guidance.
 
-### Getting started
+### Getting started### Getting started
 
 1. Install and enable the plugin, open **DeepSeek Servant** from the DSH sidebar, and select an available model and workspace.
 2. Describe your goal, deliverables and acceptance criteria. The foreground assistant discusses the requirements, the Planner organizes and reviews the work, and Workers execute in the selected workspace.
@@ -89,7 +93,26 @@ See [Installation & upgrade](docs/INSTALLATION.md) for installation sources, Des
 
 These linked guides are in Chinese. Model providers, tools and workspace permissions are managed by DSH. Repository content is shared with authorized collaborators, so choose a repository appropriate for the intended collaboration.
 
-## Long-running showcase: Whalebone North
+## Showcase: long-running work
+
+### Crown and Morning Star: a DSS 0.6.0 multi-role run
+
+This run used the sustained production and delivery of a Godot 4.7 HD-2D JRPG. DSS separated production from independent verification, ran several Worker lines in parallel, continued from existing results after environment changes, and closed with Windows, Linux and Web player packages plus the complete source project.
+
+<p align="center">
+  <img src="docs/showcase/crown-and-morning-star/images/01-village.png" width="900" alt="Crown and Morning Star current delivery build in Twilight Lamp Village">
+</p>
+
+- **Elapsed time:** 21h 03m 56.735s, including waiting, handoffs and environment recovery.
+- **Parallel work:** eight Worker seats were configured per task; the observed in-flight peak was four Worker lines: three production lines and one verification/record line.
+- **Delivery:** 567 source files totaling 129,334,255 bytes, with three player packages and the complete Godot project in the same 0.6.0 Release.
+- **Continuation:** the original task progressed through production, verification and archival as one continuous result line.
+
+**[Open the full Showcase, screenshots and run summary](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/showcase/crown-and-morning-star/README.en.md)**
+
+[Windows player package](https://github.com/Tests4gptplay/deepseek-servant/releases/download/v0.6.0/Crown-and-Morning-Star-Windows-20261130.zip) · [Linux player package](https://github.com/Tests4gptplay/deepseek-servant/releases/download/v0.6.0/Crown-and-Morning-Star-Linux-20261130.zip) · [Web player package](https://github.com/Tests4gptplay/deepseek-servant/releases/download/v0.6.0/Crown-and-Morning-Star-Web-20261130.zip) · [Complete source](https://github.com/Tests4gptplay/deepseek-servant/releases/download/v0.6.0/Crown-and-Morning-Star-Source-20261130.zip) · [All Showcases](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/showcase/README.en.md)
+
+### Whalebone North: continuation across interruptions
 
 - **[Dot run: Four days from task acceptance to delivery](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.2/dot-long-run/README.en.md).** The run took 94h 35m 31s through archiving. It resumed the original tasks after cloud rollbacks and closed with a playable build.
 - **[Work run: Recovery and correction over 41 hours](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.2/work-long-run/README.md)** (Chinese). A separate run examining task handoffs and recovery.

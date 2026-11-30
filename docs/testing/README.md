@@ -1,5 +1,11 @@
 # 测试与验收记录
 
+## 0.6.0 验收与 Showcase
+
+- [Worker 生命周期、热更新与重启接续验收](0.6.0-worker-lifecycle-acceptance.md)
+- [《王冠与辰星》多角色长任务 Showcase](../showcase/crown-and-morning-star/README.md)
+- [Showcase 总览](../showcase/README.md)
+
 ## 0.5.6 验收
 
 - [复杂任务部署、Local/Git 压力与重启验收](0.5.6-complex-acceptance.md)

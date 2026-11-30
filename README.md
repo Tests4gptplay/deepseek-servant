@@ -4,7 +4,7 @@
 
 围绕长期任务协调规划、执行与成果评价，保存进展、成果和经验，支持后续接续与方法调整。
 
-[安装与使用](#安装与使用) · [0.5.6 正式发布](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.6) · [0.5.6 更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.6.md) · [0.5.2 更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.2.md) · [0.5.1 更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.1.md) · [0.5.0／0.5.1 对比测试](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.1.md) · [English](https://github.com/Tests4gptplay/deepseek-servant/blob/main/README.en.md)
+[安装与使用](#安装与使用) · [0.6.0 正式发布](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.6.0) · [0.6.0 更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/releases/0.6.0.md) · [DSS Showcase](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/showcase/README.md) · [English](https://github.com/Tests4gptplay/deepseek-servant/blob/main/README.en.md)
 
 <p align="center">
 <img src="https://raw.githubusercontent.com/Tests4gptplay/deepseek-servant/v0.3.0/docs/images/deepseek-servant-maids-duo.webp" width="480" alt="DeepSeek Servant 短裙与长裙女仆角色设计">
@@ -38,6 +38,15 @@ DSS 是独立安装的社区插件，使用 [DeepSeek Harness（DSH）](https://
 
 [操作指南](https://github.com/Tests4gptplay/deepseek-servant/blob/main/PRIVATE_GIT.md) · [已测场景与限制](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.0.md)
 
+## 0.6.0 的改进
+
+- **按角色选择后台模型**：可分别设置 Organizer、Planner、Worker、Recorder 和 Helper；未单独指定时跟随前台模型。
+- **Worker 生命周期管理**：可按需要设置软、硬上限。软上限提醒当前 Worker 整理进展并准备交接；硬上限由 Host 接续当前工作线。两项留空时沿用原有不设限行为。
+- **接续稳定性**：持久化席位恢复去重；Local 角色通过 DSH Session 投影读取新增消息，继续沿用原任务、上下文和已有成果。
+- **正式成果展示**：《王冠与辰星》长任务完成 Windows、Linux、Web 玩家包和完整 Godot 源码交付，DSS Showcase 提供实机截图、运行数据与下载入口。
+
+[完整更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/releases/0.6.0.md) · [Worker 生命周期验收](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/testing/0.6.0-worker-lifecycle-acceptance.md) · [《王冠与辰星》Showcase](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/showcase/crown-and-morning-star/README.md) · [下载 0.6.0](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.6.0)
+
 ## 0.5.6 的改进
 
 - **记录管理**：直接清理归档根目录，工作清单与缓存、心跳记录分类管理；新增「清理全部」。
@@ -46,13 +55,6 @@ DSS 是独立安装的社区插件，使用 [DeepSeek Harness（DSH）](https://
 - **代码与分发**：清理未引用的旧实现，统一公开包元数据和发布流程。
 
 [完整更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.6.md) · [复杂任务与压力验收](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.6-complex-acceptance.md) · [下载 0.5.6](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.6)
-
-## 0.6.0 开发分支
-
-- **按角色选择后台模型**：可分别设置 Organizer、Planner、Worker、Recorder 和 Helper；未单独指定时跟随前台模型。
-- **Worker 生命周期管理**：软上限到达后，Worker 会整理进展并准备 W2W 交接，也可根据任务情况直接完成并交付 Planner；硬上限到达后，Host 会接管当前 Worker 并进行 W2W 交接。两项均可留空不启用。
-
-[Worker 生命周期验收记录](https://github.com/Tests4gptplay/deepseek-servant/blob/codex/0.6.0-role-models/docs/testing/0.6.0-worker-lifecycle-acceptance.md)
 
 ## 0.5.5 的改进
 
@@ -96,19 +98,19 @@ DSS 是独立安装的社区插件，使用 [DeepSeek Harness（DSH）](https://
 在 DSH 中打开 **插件 → 添加插件**，输入：
 
 ```text
-github:Tests4gptplay/deepseek-servant#v0.5.6
+github:Tests4gptplay/deepseek-servant#v0.6.0
 ```
 
-也可下载 [0.5.6 正式发行页](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.6) 中的 `deepseek-servant-0.5.6.tgz`。npm 安装时，在同一输入框填写 `deepseek-servant` 或 `@tests4gptplay/deepseek-servant`，对应可用版本见 [deepseek-servant](https://www.npmjs.com/package/deepseek-servant) · [@tests4gptplay/deepseek-servant](https://www.npmjs.com/package/@tests4gptplay/deepseek-servant)。
+也可从 [0.6.0 正式发行页](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.6.0) 下载 [`deepseek-servant-0.6.0.tgz`](https://github.com/Tests4gptplay/deepseek-servant/releases/download/v0.6.0/deepseek-servant-0.6.0.tgz)。npm 安装入口继续使用 `deepseek-servant` 或 `@tests4gptplay/deepseek-servant`，可用版本以 [deepseek-servant](https://www.npmjs.com/package/deepseek-servant) · [@tests4gptplay/deepseek-servant](https://www.npmjs.com/package/@tests4gptplay/deepseek-servant) 页面为准。
 
-### 第一次使用
+### 第一次使用### 第一次使用
 
 1. 安装并启用后，从侧栏打开 **DeepSeek Servant**，选择可用模型与工作区。
 2. 说明目标、交付物和验收要求。前台确认需求，Planner 拆分和检查工作，Worker 在指定工作区执行。
 3. 在任务页查看进度、结果和需要补充的信息；继续交流、调整目标，或按需暂停、继续和取消。
 4. 使用 DSS-cah 进行远程作业时，按操作指南连接仓库。
 
-[Desktop / Web 安装与升级](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/INSTALLATION.md) · [使用指南](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/USAGE.md) · [下载 0.5.6](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.5.6)
+[Desktop / Web 安装与升级](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/INSTALLATION.md) · [使用指南](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/USAGE.md) · [下载 0.6.0](https://github.com/Tests4gptplay/deepseek-servant/releases/tag/v0.6.0)
 
 ### 环境与依赖
 
@@ -116,7 +118,7 @@ Python 解释器使用 DSH 配置或环境中已有版本。Node 依赖由 DSH �
 
 Git 能力使用开源项目 **Dulwich**。Dulwich **1.2.21** 与 urllib3 **2.8.0** 随包提供，分别按 Apache-2.0 和 MIT 许可分发；随包第三方组件保留各自的版权及许可声明，详见[第三方声明](THIRD_PARTY_NOTICES.md)。Python 低于 3.12 时另需满足 `typing_extensions` 条件依赖。
 
-已测环境与覆盖范围见[0.5.6 复杂任务与压力验收](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.6-complex-acceptance.md)。
+已测环境与覆盖范围见 [0.6.0 Worker 生命周期验收](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/testing/0.6.0-worker-lifecycle-acceptance.md) 与 [DSS Showcase](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/showcase/README.md)。
 
 ## 记录与数据管理
 
@@ -146,7 +148,7 @@ DeepSeek 于 2026-10-31 公开的 [Super-agent 研究原型](https://github.com/
 
 ## 验证与进一步了解
 
-0.5.6 的复杂任务部署、并发压力与重启验收见[本版测试记录](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.6-complex-acceptance.md)。0.5.2 的长线实测与各版本的专项验收按实际运行版本单独列出。
+0.6.0 的 Worker 生命周期、热更新与重启接续见[本版验收记录](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/testing/0.6.0-worker-lifecycle-acceptance.md)；《王冠与辰星》展示了同一版本下的真实长任务、并行协作与跨平台交付。历史版本的专项验收继续按实际运行版本列出。
 
 - [0.5.0 更新说明](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/releases/0.5.0.md)
 - [使用指南](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/USAGE.md)
@@ -166,7 +168,26 @@ DeepSeek 于 2026-10-31 公开的 [Super-agent 研究原型](https://github.com/
 
 </details>
 
-### 长线压测案例：《鲸骨以北》
+## Showcase：持续任务实战
+
+### 《王冠与辰星》：DSS 0.6.0 多角色长任务
+
+这轮工作以 Godot 4.7 HD-2D JRPG 的持续制作和交付为目标。DSS 将制作与独立核验分成两条主线，让多个 Worker 同时推进，并在执行环境变化后继续沿用已有成果，最终整理出 Windows、Linux、Web 玩家包和完整源码。
+
+<p align="center">
+  <img src="docs/showcase/crown-and-morning-star/images/01-village.png" width="900" alt="《王冠与辰星》当前交付版实机画面：暮灯村">
+</p>
+
+- **总历时：** 21 小时 03 分 56.735 秒，包含等待、交接与环境恢复。
+- **并行执行：** 每个任务配置 8 个 Worker 席位；记录到的同时在途峰值为 4 条 Worker 工作线，其中 3 条制作、1 条记录核验。
+- **交付成果：** 567 个源码文件，共 129,334,255 字节；三平台玩家包与完整 Godot 工程已进入同一 0.6.0 Release。
+- **任务接续：** 从原任务持续推进到制作、核验、归档全部完成，没有把恢复后的工作另起成新的成果线。
+
+**[查看完整 Showcase、三张实机截图与运行记录](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/showcase/crown-and-morning-star/README.md)**
+
+[Windows 玩家包](https://github.com/Tests4gptplay/deepseek-servant/releases/download/v0.6.0/Crown-and-Morning-Star-Windows-20261130.zip) · [Linux 玩家包](https://github.com/Tests4gptplay/deepseek-servant/releases/download/v0.6.0/Crown-and-Morning-Star-Linux-20261130.zip) · [Web 玩家包](https://github.com/Tests4gptplay/deepseek-servant/releases/download/v0.6.0/Crown-and-Morning-Star-Web-20261130.zip) · [完整源码](https://github.com/Tests4gptplay/deepseek-servant/releases/download/v0.6.0/Crown-and-Morning-Star-Source-20261130.zip) · [全部 Showcase](https://github.com/Tests4gptplay/deepseek-servant/blob/main/docs/showcase/README.md)
+
+### 《鲸骨以北》：跨中断的长期接续
 
 #### Dot 轮：跨四天接续到交付
 
@@ -176,7 +197,7 @@ DeepSeek 于 2026-10-31 公开的 [Super-agent 研究原型](https://github.com/
 
 #### Work 轮：跨中断的接续与纠偏
 
-以网页游戏制作为负载，观察 DSS 在环境和模型中断后能否续做同一个任务。整轮历时 **41 小时 46 分 42 秒**，包含等待和恢复；原规划者实际读到 **71 次**成果交接。报告逐项区分了外部中断、DSS 内部卡点和人工介入。
+以网页游戏制作为负载，观察 DSS 在环境和模型中断后续做同一个任务的过程。整轮历时 **41 小时 46 分 42 秒**，包含等待和恢复；原规划者实际读到 **71 次**成果交接。
 
 [阅读完整测试报告](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.2/work-long-run/REPORT.md) · [时间轴与证据索引](https://github.com/Tests4gptplay/deepseek-servant/blob/v0.5.6/docs/testing/0.5.2/work-long-run/README.md)
 

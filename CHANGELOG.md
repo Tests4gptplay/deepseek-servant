@@ -1,6 +1,16 @@
 # 版本与验收摘要
 
-当前正式版本：**0.5.6**。
+当前正式版本：**0.6.0**。
+
+## 0.6.0 — 2026-12-01
+
+- 新增 Organizer、Planner、Worker、Recorder、Helper 的独立后台模型选择；未单独指定的角色继续跟随前台模型。
+- 新增可选 Worker 生命周期软、硬上限，支持进展整理、W2W 交接与 Host 接续；两项留空时保持原有不设限行为。
+- 持久化席位恢复去重，Local 角色改用 DSH Session 投影读取新增消息。
+- 《王冠与辰星》完成 DSS 0.6.0 长任务 Showcase：21 小时持续制作与核验，观测到 4 条 Worker 工作线同时在途，交付 567 个源码文件及 Windows、Linux、Web 玩家包。
+- 0.6.0 从 0.5.6 主线直接升级；类型检查、构建和发布包清单检查通过。
+
+[中文更新说明](docs/releases/0.6.0.md) · [English](docs/releases/0.6.0.en.md) · [Worker 生命周期验收](docs/testing/0.6.0-worker-lifecycle-acceptance.md) · [DSS Showcase](docs/showcase/README.md)
 
 ## 0.5.6 — 2026-11-30
 
