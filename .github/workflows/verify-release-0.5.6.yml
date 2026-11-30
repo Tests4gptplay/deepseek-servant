@@ -1,0 +1,182 @@
+name: Verify and publish DSS 0.5.6 on GitHub
+on:
+  push:
+    branches: ['maintenance/release-056-github']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    env:
+      DSS_VERSION: 0.5.6
+      SOURCE: '79b5fa5cd50ac483496d89db3d23341571f7108a'
+      EXPECTED_MAIN: 'cffe33e7764cb939994c8da6230cfaa3e590b3fe'
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: '79b5fa5cd50ac483496d89db3d23341571f7108a'
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.22.1'
+      - name: Build and check exact 0.5.6 source
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm run typecheck
+          npm run build
+          git diff --name-only
+          python3 - <<'PY'
+          import subprocess
+          changed=subprocess.check_output(['git','diff','--name-only'],text=True).splitlines()
+          assert all(x.startswith('lib/') for x in changed),changed
+          PY
+          if ! git diff --quiet; then
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git add -u lib
+            git commit -m 'Rebuild DSS 0.5.6 production bundles'
+            git push origin HEAD:refs/heads/release/0.5.6
+          fi
+          echo "RELEASE_COMMIT=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: Pack and verify only runtime, assets and user documentation
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/verify-package.mjs > "$RUNNER_TEMP/dss-verify.json"
+          mkdir -p "$RUNNER_TEMP/dss-out/github" "$RUNNER_TEMP/dss-out/npm"
+          cp "$(node -p "require('$RUNNER_TEMP/dss-verify.json').tarball")" "$RUNNER_TEMP/dss-out/github/deepseek-servant-0.5.6.tgz"
+          python3 - <<'PY'
+          import os, json, tarfile
+          from pathlib import Path
+          archive=Path(os.environ['RUNNER_TEMP'])/'dss-out/github/deepseek-servant-0.5.6.tgz'
+          with tarfile.open(archive) as t:
+              members=t.getnames()
+              manifest=json.loads(t.extractfile('package/package.json').read())
+              assert manifest['name']=='deepseek-servant' and manifest['version']=='0.5.6'
+              assert 'private' not in manifest and manifest['publishConfig']['access']=='public'
+              assert all(v=='*' for k,v in manifest['peerDependencies'].items() if k.startswith('@deepseek-ai/'))
+              forbidden=[p for p in members if p=='package/CHANGELOG.md' or p.startswith(('package/docs/testing/','package/docs/releases/','package/docs/reviews/','package/docs/cases/','package/docs/history/','package/docs/internal/','package/test-artifacts/'))]
+              assert not forbidden,forbidden
+              for p in ('README.md','README.en.md','docs/INSTALLATION.md','docs/USAGE.md','RETENTION.md','lib/host.js','lib/client.js'):
+                  assert t.extractfile('package/'+p).read()==Path(p).read_bytes(),p
+              for p in ('README.md','README.en.md','docs/INSTALLATION.md'):
+                  s=t.extractfile('package/'+p).read().decode()
+                  assert '#v0.5.5' not in s and '0.5.5 已发布到 npm' not in s and 'Version 0.5.5 is available on npm' not in s and '未公开' not in s and 'unpublished' not in s.lower(),p
+              print('PASS exact GitHub package:',len(members),'files; no release/test/history records')
+          PY
+          (cd "$RUNNER_TEMP/dss-out/github" && sha256sum deepseek-servant-0.5.6.tgz > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - name: Prepare and inspect both npm archives without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os, pathlib, subprocess, textwrap, hashlib, tarfile, json, shutil
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])/'dss-out'
+          release=root/'github/deepseek-servant-0.5.6.tgz'
+          workflow=pathlib.Path('.github/workflows/npm-publish.yml').read_text()
+          body=textwrap.dedent(workflow.split('      - name: Prepare and verify the exact npm package\n',1)[1].split('      - name: Publish through npm Trusted Publishing\n',1)[0].split('        run: |\n',1)[1])
+          lines=body.splitlines()
+          hits=[i for i,s in enumerate(lines) if s.startswith('curl -fLsS ')]
+          assert len(hits)==1
+          lines[hits[0]]='cp "$DSS_RELEASE_FILE" release.tgz'
+          script='\n'.join(lines)+'\n'
+          for identity in ('deepseek-servant','@tests4gptplay/deepseek-servant'):
+              work=root/('scoped-stage' if identity.startswith('@') else 'unscoped-stage')
+              work.mkdir()
+              env=dict(os.environ,DSS_PACKAGE=identity,DSS_RELEASE_FILE=str(release),DSS_RELEASE_SHA=hashlib.sha256(release.read_bytes()).hexdigest())
+              subprocess.run(['bash','-c',script],cwd=work,env=env,check=True)
+              archive,= (work/'dist').glob('*.tgz')
+              with tarfile.open(archive) as t:
+                  names=t.getnames()
+                  manifest=json.loads(t.extractfile('package/package.json').read())
+                  assert manifest['name']==identity and manifest['version']=='0.5.6' and 'private' not in manifest
+                  assert manifest['publishConfig']['access']=='public'
+                  assert not [p for p in names if p=='package/CHANGELOG.md' or p.startswith(('package/docs/testing/','package/docs/releases/','package/docs/reviews/','package/docs/cases/','package/docs/history/','package/docs/internal/','package/test-artifacts/'))]
+                  for p in ('README.md','README.en.md','docs/INSTALLATION.md','docs/USAGE.md'):
+                      assert t.extractfile('package/'+p).read()==pathlib.Path(p).read_bytes(),(identity,p)
+              shutil.copy2(archive,root/'npm'/archive.name)
+              print('PASS exact npm candidate',identity,archive.name,hashlib.sha256(archive.read_bytes()).hexdigest(),len(names),'files')
+          PY
+          (cd "$RUNNER_TEMP/dss-out/npm" && sha256sum *.tgz > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dss-0.5.6-npm-review
+          path: ${{ runner.temp }}/dss-out/npm/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dss-0.5.6-github-review
+          path: ${{ runner.temp }}/dss-out/github/
+          if-no-files-found: error
+      - name: Install final archive using a real isolated DSH Web profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --global pnpm@10 --ignore-scripts --no-audit --no-fund
+          npm install --prefix "$RUNNER_TEMP/dss-cli" @deepseek-ai/dsh@0.2.2-rc.5 --no-audit --no-fund
+          export HOME="$RUNNER_TEMP/dss-isolated-home"
+          mkdir -p "$HOME"
+          dsh="$RUNNER_TEMP/dss-cli/node_modules/.bin/dsh"
+          package="$RUNNER_TEMP/dss-out/github/deepseek-servant-0.5.6.tgz"
+          set +e
+          "$dsh" plugin --profile web add "$package" > "$RUNNER_TEMP/dss-install.log" 2>&1
+          rc=$?
+          set -e
+          if (( rc != 0 )); then
+            cat "$RUNNER_TEMP/dss-install.log"
+            if grep -qiE 'koffi.*(build|script)|ignored build scripts.*koffi|build scripts.*koffi' "$RUNNER_TEMP/dss-install.log"; then
+              profile="$HOME/.dsh/profiles/web"
+              mkdir -p "$profile"
+              python3 - "$profile/pnpm-workspace.yaml" <<'PY'
+          from pathlib import Path
+          import sys
+          p=Path(sys.argv[1])
+          s=p.read_text() if p.exists() else ''
+          if 'allowBuilds:' in s:
+              s=s.replace('allowBuilds:\n','allowBuilds:\n  koffi: true\n',1)
+          else:
+              s += '\nallowBuilds:\n  koffi: true\n'
+          p.write_text(s)
+          PY
+              "$dsh" plugin --profile web add "$package" > "$RUNNER_TEMP/dss-install.log" 2>&1
+            else
+              exit "$rc"
+            fi
+          fi
+          cat "$RUNNER_TEMP/dss-install.log"
+          "$dsh" --profile web --dump-config > "$RUNNER_TEMP/dss-config.log"
+          grep -q 'deepseek-servant' "$RUNNER_TEMP/dss-config.log"
+          grep -q 'deepseek-servant-native-cleaner' "$RUNNER_TEMP/dss-config.log"
+          echo 'PASS installed final archive in real DSH Web profile; both bundle entries present'
+          "$dsh" web --no-open > "$RUNNER_TEMP/dss-host.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do
+            if ! kill -0 "$pid" 2>/dev/null; then echo 'DSH process exited'; exit 1; fi
+            if grep -Eq 'dsh web: https?://' "$RUNNER_TEMP/dss-host.log"; then break; fi
+            sleep 1
+          done
+          grep -Eq 'dsh web: https?://' "$RUNNER_TEMP/dss-host.log"
+          echo 'PASS real DSH Web Host startup'
+          # The printed URL contains a process credential; only report the non-secret readiness result.
+      - name: Publish GitHub stable release only
+        shell: bash
+        run: |
+          set -euo pipefail
+          r="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$r/git/ref/heads/main" --jq .object.sha)" = "$EXPECTED_MAIN"
+          test "$(gh api "$r/git/ref/heads/release/0.5.6" --jq .object.sha)" = "$RELEASE_COMMIT"
+          if gh release view v0.5.6 >/dev/null 2>&1; then echo 'v0.5.6 already exists'; exit 1; fi
+          git push origin HEAD:refs/heads/main
+          gh release create v0.5.6 --target "$RELEASE_COMMIT" --title 'DeepSeek Servant 0.5.6' --notes-file docs/releases/0.5.6.md --draft "$RUNNER_TEMP/dss-out/github/deepseek-servant-0.5.6.tgz" "$RUNNER_TEMP/dss-out/github/SHA256SUMS.txt"
+          gh release edit v0.5.6 --draft=false --prerelease=false --latest
+          test "$(gh api "$r/git/ref/tags/v0.5.6" --jq .object.sha)" = "$RELEASE_COMMIT"
+          test "$(gh api "$r/releases/latest" --jq .tag_name)" = v0.5.6
+          mkdir "$RUNNER_TEMP/dss-readback"
+          gh release download v0.5.6 -D "$RUNNER_TEMP/dss-readback" -p 'deepseek-servant-0.5.6.tgz' -p 'SHA256SUMS.txt'
+          cmp "$RUNNER_TEMP/dss-out/github/deepseek-servant-0.5.6.tgz" "$RUNNER_TEMP/dss-readback/deepseek-servant-0.5.6.tgz"
+          (cd "$RUNNER_TEMP/dss-readback" && sha256sum -c SHA256SUMS.txt)
+          echo "PASS GitHub stable release $RELEASE_COMMIT; npm publishing was not invoked"
