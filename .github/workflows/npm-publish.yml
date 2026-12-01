@@ -142,11 +142,24 @@ jobs:
           JS
           if node verify-registry.mjs; then
             echo 'The exact verified version is already published.'
+            exit 0
           else
             rc=$?
             test "$rc" -eq 2
-            npm publish "${tgz[0]}" --access public --tag latest --ignore-scripts --registry https://registry.npmjs.org
           fi
+
+          set +e
+          publish_output=$(npm publish "${tgz[0]}" --access public --tag latest --ignore-scripts --registry https://registry.npmjs.org 2>&1)
+          publish_rc=$?
+          set -e
+          printf '%s\n' "$publish_output"
+          if [[ "$publish_rc" -ne 0 ]] && ! grep -Fq 'Cannot publish over previously staged version' <<<"$publish_output"; then
+            exit "$publish_rc"
+          fi
+          if [[ "$publish_rc" -ne 0 ]]; then
+            echo 'The exact version is already staged; waiting for npm registry processing.'
+          fi
+
           for attempt in $(seq 1 75); do
             if node verify-registry.mjs; then exit 0; else rc=$?; fi
             test "$rc" -eq 2
